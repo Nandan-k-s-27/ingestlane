@@ -12,8 +12,8 @@ middle, run it again: nothing is lost, and nothing is written twice.
 You need [uv](https://docs.astral.sh/uv/). Nothing else, no Docker, no account.
 
 ```bash
-git clone https://github.com/Nandan-k-s-27/ingestlane-python-ingestion-framework
-cd ingestlane-python-ingestion-framework
+git clone https://github.com/Nandan-k-s-27/ingestlane
+cd ingestlane
 uv sync
 uv run python -m examples.crash_demo
 ```
