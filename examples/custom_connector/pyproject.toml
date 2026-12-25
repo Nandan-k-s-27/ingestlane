@@ -1,0 +1,16 @@
+[project]
+name = "ingestlane-jsonfeed"
+version = "0.1.0"
+description = "Example: a connector for JSON Feed in its own package"
+requires-python = ">=3.12"
+dependencies = ["ingestlane>=0.1,<0.2"]
+
+[project.entry-points."ingestlane.sources"]
+jsonfeed = "ingestlane_jsonfeed:JsonFeedSource"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+ingestlane = { path = "../..", editable = true }

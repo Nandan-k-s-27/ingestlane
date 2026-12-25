@@ -1,0 +1,29 @@
+name: partner_orders
+schedule: "*/15 * * * *"          # for your scheduler; the library does not run a clock
+
+source:
+  type: rest
+  base_url: http://127.0.0.1:8099
+  path: /v1/orders
+  token: {env: PARTNER_API_TOKEN} # the name of a variable, never the secret
+  params: {limit: 50}
+  records_path: data
+  next_cursor_path: meta.next_cursor
+  rate_limit: {requests: 10, per_seconds: 1}
+
+cursor:
+  field: updated_at
+  initial: "2026-01-01T00:00:00Z"
+  overlap: PT10M                  # read the last ten minutes again to catch late records
+
+key: [order_id]                   # what the warehouse merges on
+
+columns:
+  order_id: string
+  customer_id: string
+  amount: decimal
+  updated_at: timestamp
+
+destination:
+  type: object_storage
+  url: ./landing/partner_orders

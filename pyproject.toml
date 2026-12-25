@@ -1,0 +1,104 @@
+[project]
+name = "ingestlane"
+version = "0.1.0"
+description = "Config-driven data ingestion for REST APIs, databases and object storage, with checkpoints, retries, rate limits and typed validation."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nandan K S" }]
+requires-python = ">=3.12"
+keywords = ["data-engineering", "ingestion", "etl", "checkpoint", "pydantic"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Database",
+  "Typing :: Typed",
+]
+dependencies = [
+  "fsspec>=2026.9.0",
+  "httpx2>=2.18.1,<3",
+  "pyarrow>=27.0.0",
+  "pydantic>=2.14.4,<3",
+  "pyyaml>=6.0.5,<7",
+  "sqlalchemy>=2.1.10,<2.2",
+  "structlog>=26.1.0",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.3.11,<4"]
+s3 = ["s3fs>=2026.9.0"]
+
+[project.scripts]
+ingestlane = "ingestlane.cli:entrypoint"
+
+[project.entry-points."ingestlane.sources"]
+rest = "ingestlane.sources.rest:RestSource"
+database = "ingestlane.sources.database:DatabaseSource"
+object_storage = "ingestlane.sources.object_storage:ObjectStorageSource"
+
+[dependency-groups]
+dev = [
+  "hypothesis==6.177.3",
+  "mypy==2.5.0",
+  "psycopg[binary]>=3.3.11,<4",
+  "pytest==9.2.0",
+  "pytest-cov==7.1.0",
+  "pytest-xdist>=3.8",
+  "ruff==0.17.8",
+  "s3fs>=2026.9.0",
+  "testcontainers==4.15.0",
+  "types-pyyaml",
+  "vcrpy==10.0.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.15"]
+build-backend = "uv_build"
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "examples", "benchmarks"]
+exclude = ["examples/custom_connector/"]
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+explicit_package_bases = true
+namespace_packages = true
+
+[[tool.mypy.overrides]]
+module = ["dlt.*", "docker.*", "fsspec.*", "psutil.*", "pyarrow.*", "s3fs.*", "testcontainers.*", "vcr.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 115
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["A", "ARG", "B", "BLE", "C4", "DTZ", "E", "F", "I", "N", "PL", "PT", "RET", "RUF", "S", "SIM", "T20", "UP", "W"]
+ignore = ["B905", "N818", "PLC0415", "PLR0911", "PLR0913", "PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR", "PT017", "DTZ001", "ARG", "T20"]
+"examples/**" = ["S", "T20", "ARG", "N802"]
+"benchmarks/**" = ["S", "T20", "PLR"]
+"src/ingestlane/testing.py" = ["S101"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+testpaths = ["tests"]
+pythonpath = ["."]
+xfail_strict = true
+filterwarnings = ["error", "ignore::DeprecationWarning:testcontainers.*", "ignore::DeprecationWarning:vcr.*"]
+markers = ["integration: needs Docker (Postgres and an S3-compatible store)"]
+
+[tool.coverage.run]
+branch = true
+source = ["ingestlane"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "\\.\\.\\.$"]

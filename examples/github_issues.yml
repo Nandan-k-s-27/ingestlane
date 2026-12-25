@@ -1,0 +1,30 @@
+name: github_issues
+
+source:
+  type: rest
+  base_url: https://api.github.com
+  path: /repos/pypa/sampleproject/issues
+  params: {state: all, sort: updated, direction: asc, per_page: 10}
+  records_path: ""                # the response itself is the list
+  pagination: link_header
+  since_param: since
+  rate_limit: {requests: 1, per_seconds: 1}
+
+cursor:
+  field: updated_at
+  initial: "2024-01-01T00:00:00Z"
+  overlap: PT5M
+
+key: [number]
+
+columns:
+  number: integer
+  title: string
+  state: string
+  author: {type: string, path: user.login}
+  comments: integer
+  updated_at: timestamp
+
+destination:
+  type: object_storage
+  url: ./landing/github_issues

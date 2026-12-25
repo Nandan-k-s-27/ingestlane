@@ -1,0 +1,358 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repos/pypa/sampleproject/issues?state=all&sort=updated&direction=asc&per_page=30&since=2025-01-01T00%3A00%3A00Z
+  response:
+    body:
+      string: '[{"number": 185, "title": "add CHANGELOG.md to template and update
+        metadata", "state": "open", "comments": 0, "updated_at": "2025-04-26T19:37:28Z",
+        "user": {"login": "someone"}}, {"number": 224, "title": "Project1", "state":
+        "open", "comments": 0, "updated_at": "2025-07-03T10:48:47Z", "user": {"login":
+        "someone"}}, {"number": 225, "title": "deprecated pyproject.toml tables",
+        "state": "open", "comments": 0, "updated_at": "2025-08-27T21:17:54Z", "user":
+        {"login": "someone"}}, {"number": 226, "title": "Incompatible with numpy >
+        1.26.4", "state": "open", "comments": 0, "updated_at": "2025-09-20T18:55:22Z",
+        "user": {"login": "someone"}}, {"number": 227, "title": "PEP8 WIP", "state":
+        "open", "comments": 2, "updated_at": "2025-09-29T12:43:06Z", "user": {"login":
+        "someone"}}, {"number": 228, "title": "PEP8 WIP (#227)", "state": "open",
+        "comments": 1, "updated_at": "2025-09-29T13:29:05Z", "user": {"login": "someone"}},
+        {"number": 229, "title": "Closed/draft/ignore", "state": "closed", "comments":
+        0, "updated_at": "2025-11-29T01:20:19Z", "user": {"login": "someone"}}, {"number":
+        230, "title": "Clarify purpose of the sample project in README", "state":
+        "open", "comments": 1, "updated_at": "2025-12-26T19:46:58Z", "user": {"login":
+        "someone"}}, {"number": 231, "title": "Restructure", "state": "closed", "comments":
+        0, "updated_at": "2026-04-11T15:37:06Z", "user": {"login": "someone"}}, {"number":
+        232, "title": "Add zero-case unittest for add_one", "state": "closed", "comments":
+        0, "updated_at": "2026-04-21T15:05:33Z", "user": {"login": "someone"}}, {"number":
+        234, "title": "Add sample-greet console command", "state": "closed", "comments":
+        2, "updated_at": "2026-05-01T13:14:34Z", "user": {"login": "someone"}}, {"number":
+        233, "title": "clg exp try", "state": "closed", "comments": 0, "updated_at":
+        "2026-05-11T03:43:18Z", "user": {"login": "someone"}}, {"number": 236, "title":
+        "Restrict OIDC token to publish job", "state": "open", "comments": 1, "updated_at":
+        "2026-06-01T20:26:56Z", "user": {"login": "someone"}}, {"number": 237, "title":
+        "Update README.md", "state": "closed", "comments": 1, "updated_at": "2026-06-16T10:27:29Z",
+        "user": {"login": "someone"}}, {"number": 235, "title": "Updated README in
+        main branch", "state": "closed", "comments": 1, "updated_at": "2026-06-16T10:28:41Z",
+        "user": {"login": "someone"}}, {"number": 238, "title": "Updated README for
+        GitHub collaboration workflow ", "state": "closed", "comments": 1, "updated_at":
+        "2026-06-19T10:14:02Z", "user": {"login": "someone"}}, {"number": 240, "title":
+        "Add Python 3.14 support", "state": "open", "comments": 0, "updated_at": "2026-07-15T13:17:58Z",
+        "user": {"login": "someone"}}, {"number": 241, "title": "Add feature XYZ",
+        "state": "closed", "comments": 0, "updated_at": "2026-07-21T22:29:28Z", "user":
+        {"login": "someone"}}, {"number": 223, "title": "chore: fixup nox, license
+        metadata", "state": "open", "comments": 0, "updated_at": "2026-09-05T11:46:08Z",
+        "user": {"login": "someone"}}, {"number": 243, "title": "Test PR Sentinel
+        agent review", "state": "closed", "comments": 2, "updated_at": "2026-09-07T04:39:50Z",
+        "user": {"login": "someone"}}, {"number": 244, "title": "\u0414\u043e\u0431\u0430\u0432\u043b\u0435\u043d
+        unit-\u0442\u0435\u0441\u0442 \u0434\u043b\u044f \u0444\u0443\u043d\u043a\u0446\u0438\u0438
+        main() \u0434\u043b\u044f \u043f\u043e\u0432\u044b\u0448\u0435\u043d\u0438\u044f
+        \u043f\u043e\u043a\u0440\u044b\u0442\u0438\u044f", "state": "closed", "comments":
+        0, "updated_at": "2026-09-27T13:49:24Z", "user": {"login": "someone"}}, {"number":
+        245, "title": "Add Jinja2 sandboxed environment and tests for rendering",
+        "state": "closed", "comments": 0, "updated_at": "2026-10-23T22:12:20Z", "user":
+        {"login": "someone"}}, {"number": 246, "title": "callies test commit", "state":
+        "closed", "comments": 0, "updated_at": "2026-11-05T00:20:56Z", "user": {"login":
+        "someone"}}, {"number": 247, "title": "Support integer strings in add_one",
+        "state": "open", "comments": 0, "updated_at": "2026-11-26T12:31:11Z", "user":
+        {"login": "someone"}}, {"number": 248, "title": "Add basic usage example to
+        README", "state": "closed", "comments": 1, "updated_at": "2026-12-04T14:03:46Z",
+        "user": {"login": "someone"}}, {"number": 249, "title": "Use SPDX license
+        expression instead of deprecated license table", "state": "open", "comments":
+        1, "updated_at": "2026-12-04T14:11:17Z", "user": {"login": "someone"}}, {"number":
+        251, "title": "fix: resolve 6 verified AI code review findings", "state":
+        "open", "comments": 0, "updated_at": "2026-12-17T07:53:16Z", "user": {"login":
+        "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repos/pypa/sampleproject/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z
+  response:
+    body:
+      string: '[{"number": 180, "title": "How do you test this?", "state": "open",
+        "comments": 2, "updated_at": "2024-01-31T07:11:43Z", "user": {"login": "someone"}},
+        {"number": 199, "title": "updated raju", "state": "closed", "comments": 1,
+        "updated_at": "2024-02-03T21:38:30Z", "user": {"login": "someone"}}, {"number":
+        198, "title": "The package name", "state": "closed", "comments": 3, "updated_at":
+        "2024-02-03T21:39:33Z", "user": {"login": "someone"}}, {"number": 200, "title":
+        "TypeError: unhashable type: ''dict''", "state": "closed", "comments": 4,
+        "updated_at": "2024-02-03T22:00:59Z", "user": {"login": "someone"}}, {"number":
+        157, "title": "sample script does not run", "state": "closed", "comments":
+        5, "updated_at": "2024-02-03T22:28:30Z", "user": {"login": "someone"}}, {"number":
+        183, "title": "How to include non python configuration files", "state": "closed",
+        "comments": 1, "updated_at": "2024-02-03T22:30:49Z", "user": {"login": "someone"}},
+        {"number": 113, "title": "Can this project be considered as the official or
+        the standard form for create python packages?", "state": "closed", "comments":
+        5, "updated_at": "2024-02-03T22:33:11Z", "user": {"login": "someone"}}, {"number":
+        209, "title": "Sample build breaks if LICENSE.txt file contains GPL2 license
+        text (containing 0x0c)", "state": "open", "comments": 13, "updated_at": "2024-02-16T01:03:00Z",
+        "user": {"login": "someone"}}, {"number": 210, "title": "Flake8 configuration
+        should not use select", "state": "open", "comments": 0, "updated_at": "2024-02-19T15:27:20Z",
+        "user": {"login": "someone"}}, {"number": 211, "title": "Fix reference to
+        requires-python in pyproject.toml", "state": "closed", "comments": 1, "updated_at":
+        "2024-02-23T10:32:11Z", "user": {"login": "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABjdWFx_jOgDKjWQ%3D%3D&page=2>;
+        rel="next"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABjdWFx_jOgDKjWQ%3D%3D&page=2
+  response:
+    body:
+      string: '[{"number": 205, "title": "Should PyPUG editors have access to this
+        project?", "state": "open", "comments": 3, "updated_at": "2024-02-23T15:04:42Z",
+        "user": {"login": "someone"}}, {"number": 206, "title": "Remove Python version
+        3.7 to unblock tests", "state": "closed", "comments": 1, "updated_at": "2024-02-29T18:56:39Z",
+        "user": {"login": "someone"}}, {"number": 197, "title": "Fixes inconsistencies
+        in pyproject.toml documentation.", "state": "closed", "comments": 4, "updated_at":
+        "2024-02-29T19:07:11Z", "user": {"login": "someone"}}, {"number": 207, "title":
+        "update python versions", "state": "closed", "comments": 2, "updated_at":
+        "2024-02-29T19:24:58Z", "user": {"login": "someone"}}, {"number": 204, "title":
+        "Update pyproject.toml", "state": "closed", "comments": 21, "updated_at":
+        "2024-02-29T21:11:52Z", "user": {"login": "someone"}}, {"number": 188, "title":
+        "pyproject.toml: references a \"python_requires\" key that does not exist",
+        "state": "closed", "comments": 2, "updated_at": "2024-03-15T15:35:16Z", "user":
+        {"login": "someone"}}, {"number": 196, "title": "Unclear description of \"readme\"
+        field in pyproject.toml ", "state": "closed", "comments": 2, "updated_at":
+        "2024-03-22T07:38:01Z", "user": {"login": "someone"}}, {"number": 208, "title":
+        "Update tox version? And tox best practices?", "state": "closed", "comments":
+        2, "updated_at": "2024-06-01T14:20:12Z", "user": {"login": "someone"}}, {"number":
+        212, "title": "Switch to `nox` for automated testing", "state": "closed",
+        "comments": 2, "updated_at": "2024-06-02T06:31:14Z", "user": {"login": "someone"}},
+        {"number": 203, "title": "Stop advertising adding `wheel` as an unconditional
+        PEP 517 build dependency", "state": "closed", "comments": 6, "updated_at":
+        "2024-06-02T09:13:38Z", "user": {"login": "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABj9g5zdDOe4zRxA%3D%3D&page=3>;
+        rel="next", <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&page=1&before=Y3Vyc29yOnYyOpLPAAABjdZ_RxDOfi3cbg%3D%3D>;
+        rel="prev"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABj9g5zdDOe4zRxA%3D%3D&page=3
+  response:
+    body:
+      string: '[{"number": 213, "title": "pyproject.toml file don''t mention anything
+        about the compatible platforms allowed by Wheel?", "state": "open", "comments":
+        0, "updated_at": "2024-06-09T05:12:27Z", "user": {"login": "someone"}}, {"number":
+        217, "title": "AA2", "state": "closed", "comments": 1, "updated_at": "2024-09-09T20:24:10Z",
+        "user": {"login": "someone"}}, {"number": 215, "title": "Asdas", "state":
+        "closed", "comments": 0, "updated_at": "2024-09-12T19:39:57Z", "user": {"login":
+        "someone"}}, {"number": 218, "title": "Modify/src", "state": "closed", "comments":
+        0, "updated_at": "2024-10-17T08:32:34Z", "user": {"login": "someone"}}, {"number":
+        216, "title": "Unable verify ", "state": "closed", "comments": 1, "updated_at":
+        "2024-11-06T21:40:29Z", "user": {"login": "someone"}}, {"number": 214, "title":
+        "Update workflow actions to remove warning messages", "state": "closed", "comments":
+        3, "updated_at": "2024-11-06T22:08:25Z", "user": {"login": "someone"}}, {"number":
+        219, "title": "pyproject: prep 4.0.0", "state": "closed", "comments": 2, "updated_at":
+        "2024-11-06T22:57:50Z", "user": {"login": "someone"}}, {"number": 220, "title":
+        "Error in ppg_sqi.use_template(wave, annotation: list, fs: int)", "state":
+        "open", "comments": 1, "updated_at": "2024-11-08T15:41:53Z", "user": {"login":
+        "someone"}}, {"number": 221, "title": "Python application sample?", "state":
+        "open", "comments": 0, "updated_at": "2024-12-17T16:17:59Z", "user": {"login":
+        "someone"}}, {"number": 185, "title": "add CHANGELOG.md to template and update
+        metadata", "state": "open", "comments": 0, "updated_at": "2025-04-26T19:37:28Z",
+        "user": {"login": "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABlnOa0MDOW2ZP4Q%3D%3D&page=4>;
+        rel="next", <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&page=2&before=Y3Vyc29yOnYyOpLPAAABj_tpgnjOi5h_6w%3D%3D>;
+        rel="prev"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABlnOa0MDOW2ZP4Q%3D%3D&page=4
+  response:
+    body:
+      string: '[{"number": 224, "title": "Project1", "state": "open", "comments":
+        0, "updated_at": "2025-07-03T10:48:47Z", "user": {"login": "someone"}}, {"number":
+        225, "title": "deprecated pyproject.toml tables", "state": "open", "comments":
+        0, "updated_at": "2025-08-27T21:17:54Z", "user": {"login": "someone"}}, {"number":
+        226, "title": "Incompatible with numpy > 1.26.4", "state": "open", "comments":
+        0, "updated_at": "2025-09-20T18:55:22Z", "user": {"login": "someone"}}, {"number":
+        227, "title": "PEP8 WIP", "state": "open", "comments": 2, "updated_at": "2025-09-29T12:43:06Z",
+        "user": {"login": "someone"}}, {"number": 228, "title": "PEP8 WIP (#227)",
+        "state": "open", "comments": 1, "updated_at": "2025-09-29T13:29:05Z", "user":
+        {"login": "someone"}}, {"number": 229, "title": "Closed/draft/ignore", "state":
+        "closed", "comments": 0, "updated_at": "2025-11-29T01:20:19Z", "user": {"login":
+        "someone"}}, {"number": 230, "title": "Clarify purpose of the sample project
+        in README", "state": "open", "comments": 1, "updated_at": "2025-12-26T19:46:58Z",
+        "user": {"login": "someone"}}, {"number": 231, "title": "Restructure", "state":
+        "closed", "comments": 0, "updated_at": "2026-04-11T15:37:06Z", "user": {"login":
+        "someone"}}, {"number": 232, "title": "Add zero-case unittest for add_one",
+        "state": "closed", "comments": 0, "updated_at": "2026-04-21T15:05:33Z", "user":
+        {"login": "someone"}}, {"number": 234, "title": "Add sample-greet console
+        command", "state": "closed", "comments": 2, "updated_at": "2026-05-01T13:14:34Z",
+        "user": {"login": "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABneOtOpDPAAAAAQQjMeU%3D&page=5>;
+        rel="next", <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&page=3&before=Y3Vyc29yOnYyOpLPAAABl8_nOpjOvqv4nA%3D%3D>;
+        rel="prev"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABneOtOpDPAAAAAQQjMeU%3D&page=5
+  response:
+    body:
+      string: '[{"number": 233, "title": "clg exp try", "state": "closed", "comments":
+        0, "updated_at": "2026-05-11T03:43:18Z", "user": {"login": "someone"}}, {"number":
+        236, "title": "Restrict OIDC token to publish job", "state": "open", "comments":
+        1, "updated_at": "2026-06-01T20:26:56Z", "user": {"login": "someone"}}, {"number":
+        237, "title": "Update README.md", "state": "closed", "comments": 1, "updated_at":
+        "2026-06-16T10:27:29Z", "user": {"login": "someone"}}, {"number": 235, "title":
+        "Updated README in main branch", "state": "closed", "comments": 1, "updated_at":
+        "2026-06-16T10:28:41Z", "user": {"login": "someone"}}, {"number": 238, "title":
+        "Updated README for GitHub collaboration workflow ", "state": "closed", "comments":
+        1, "updated_at": "2026-06-19T10:14:02Z", "user": {"login": "someone"}}, {"number":
+        240, "title": "Add Python 3.14 support", "state": "open", "comments": 0, "updated_at":
+        "2026-07-15T13:17:58Z", "user": {"login": "someone"}}, {"number": 241, "title":
+        "Add feature XYZ", "state": "closed", "comments": 0, "updated_at": "2026-07-21T22:29:28Z",
+        "user": {"login": "someone"}}, {"number": 223, "title": "chore: fixup nox,
+        license metadata", "state": "open", "comments": 0, "updated_at": "2026-09-05T11:46:08Z",
+        "user": {"login": "someone"}}, {"number": 243, "title": "Test PR Sentinel
+        agent review", "state": "closed", "comments": 2, "updated_at": "2026-09-07T04:39:50Z",
+        "user": {"login": "someone"}}, {"number": 244, "title": "\u0414\u043e\u0431\u0430\u0432\u043b\u0435\u043d
+        unit-\u0442\u0435\u0441\u0442 \u0434\u043b\u044f \u0444\u0443\u043d\u043a\u0446\u0438\u0438
+        main() \u0434\u043b\u044f \u043f\u043e\u0432\u044b\u0448\u0435\u043d\u0438\u044f
+        \u043f\u043e\u043a\u0440\u044b\u0442\u0438\u044f", "state": "closed", "comments":
+        0, "updated_at": "2026-09-27T13:49:24Z", "user": {"login": "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABoOMgqqDPAAAAAU33mYI%3D&page=6>;
+        rel="next", <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&page=4&before=Y3Vyc29yOnYyOpLPAAABnhUhz_DPAAAAAQL2ljw%3D>;
+        rel="prev"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+- request:
+    body: ''
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      connection:
+      - keep-alive
+      host:
+      - api.github.com
+    method: GET
+    uri: https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&after=Y3Vyc29yOnYyOpLPAAABoOMgqqDPAAAAAU33mYI%3D&page=6
+  response:
+    body:
+      string: '[{"number": 245, "title": "Add Jinja2 sandboxed environment and tests
+        for rendering", "state": "closed", "comments": 0, "updated_at": "2026-10-23T22:12:20Z",
+        "user": {"login": "someone"}}, {"number": 246, "title": "callies test commit",
+        "state": "closed", "comments": 0, "updated_at": "2026-11-05T00:20:56Z", "user":
+        {"login": "someone"}}, {"number": 247, "title": "Support integer strings in
+        add_one", "state": "open", "comments": 0, "updated_at": "2026-11-26T12:31:11Z",
+        "user": {"login": "someone"}}, {"number": 248, "title": "Add basic usage example
+        to README", "state": "closed", "comments": 1, "updated_at": "2026-12-04T14:03:46Z",
+        "user": {"login": "someone"}}, {"number": 249, "title": "Use SPDX license
+        expression instead of deprecated license table", "state": "open", "comments":
+        1, "updated_at": "2026-12-04T14:11:17Z", "user": {"login": "someone"}}, {"number":
+        251, "title": "fix: resolve 6 verified AI code review findings", "state":
+        "open", "comments": 0, "updated_at": "2026-12-17T07:53:16Z", "user": {"login":
+        "someone"}}]'
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+      link:
+      - <https://api.github.com/repositories/14899596/issues?state=all&sort=updated&direction=asc&per_page=10&since=2024-01-01T00%3A00%3A00Z&page=5&before=Y3Vyc29yOnYyOpLPAAABoWrSdaDPAAAAAWX_FkM%3D>;
+        rel="prev"
+    http_version: HTTP/1.1
+    status:
+      code: 200
+      message: OK
+version: 1
