@@ -47,7 +47,16 @@ def _run(args: argparse.Namespace) -> int:
     structlog.get_logger("ingestlane").info("checkpoints", folder=str(args.state_dir.resolve()))
     for warning in pipeline.warnings():
         structlog.get_logger("ingestlane").warning("check_the_definition", message=warning)
-    summary = run_pipeline(pipeline, checkpoints=SqliteCheckpoints(args.state_dir))
+    log = structlog.get_logger("ingestlane")
+    try:
+        summary = run_pipeline(pipeline, checkpoints=SqliteCheckpoints(args.state_dir))
+    except Exception as exc:
+        # One event for alerts to match on.
+        # An unexpected error may hold data in its text, so only its type is logged.
+        detail = {"message": str(exc)} if isinstance(exc, IngestlaneError) else {}
+        log.error("run_failed", pipeline=pipeline.name, error=type(exc).__name__, **detail)
+        raise
+    log.info("run_complete", **summary.as_dict())
     _out(json.dumps(summary.as_dict()))
     return OK
 

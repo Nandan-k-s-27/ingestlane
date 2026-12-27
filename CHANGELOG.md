@@ -10,6 +10,9 @@ This project follows [Semantic Versioning](https://semver.org). Before 1.0 a min
 - `validate`, `run`, `state` and `connectors` commands.
 - `ingestlane.testing.SourceContract`, the test suite for third-party connectors.
 
+- `run_complete` and `run_failed` log events, for monitoring.
+- A container image definition that runs as an unprivileged user, and an [operations guide](docs/operations.md).
+
 Changes after the first audit that may need a change in a definition:
 
 - REST: a page with records but without the field of `next_cursor_path` stops the run. If the API leaves the field out
