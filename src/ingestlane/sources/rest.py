@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self
+from urllib.parse import quote, unquote, unquote_plus
 
 import httpx2
 import structlog
@@ -12,13 +13,18 @@ from pydantic import Field, HttpUrl, field_validator, model_validator
 
 from ingestlane.config import Pipeline, SecretRef, SourceConfig, Strict, reject_credentials
 from ingestlane.errors import PositionExpired, SourceError
-from ingestlane.http.client import ApiClient, ApiStatusError, RetryPolicy, parse_json
+from ingestlane.http.client import ApiClient, ApiStatusError, RetryPolicy, origin, parse_json
 from ingestlane.http.limiter import TokenBucket
 from ingestlane.http.pagination import Style, next_page
 from ingestlane.model import Batch, Bounds, CursorValue, Malformed, Position, Record
 from ingestlane.validation import is_missing, lookup
 
-_SECRET_NAME = re.compile(r"token|secret|passw|api[-_]?key|auth|signature", re.IGNORECASE)
+_SECRET_NAME = re.compile(
+    r"token(?!s(?:_|$))|secret|passw|pwd|api[-_]?key|access[-_]?key|auth(?!or(?!iz))|signature|credential"
+    r"|session[-_]?id|^(?:key|sig|appid)$",
+    re.IGNORECASE,
+)
+"""`max_tokens` and `author` are harmless; `key` and `sig` are only secrets as the whole name."""
 _EXPIRED = frozenset({400, 404, 410, 422})
 """What APIs answer when a saved page cursor is too old."""
 
@@ -54,6 +60,8 @@ class RestConfig(SourceConfig):
     """Dotted path to the list of records. Empty if the response itself is the list."""
     pagination: Style = "cursor"
     next_cursor_path: str = "next_cursor"
+    next_cursor_optional: bool = False
+    """True if the API leaves the field out on its last page. Otherwise that is taken for a wrong path."""
     page_param: str = "cursor"
     pages_per_batch: Annotated[int, Field(ge=1, le=1000)] = 1
     """Join small pages into one output file."""
@@ -98,6 +106,9 @@ class RestConfig(SourceConfig):
         found = []
         if self.base_url.scheme == "http" and self.token is not None:
             found.append("source.base_url uses http, so the token travels unencrypted")
+        secret = [name for name, value in self.params.items() if isinstance(value, SecretRef)]
+        if self.base_url.scheme == "http" and secret:
+            found.append(f"source.base_url uses http, so params.{', params.'.join(secret)} travels unencrypted")
         if self.since_param is None:
             found.append("source.since_param is null: every run downloads everything and keeps only what is new")
         refs = [self.token, *(value for value in self.params.values() if isinstance(value, SecretRef))]
@@ -119,7 +130,10 @@ class RestSource:
     ) -> None:
         limit, retry = config.rate_limit, config.retry
         self._config = config
-        self._url = httpx2.URL(f"{str(config.base_url).rstrip('/')}/{config.path.lstrip('/')}".rstrip("/"))
+        base, path = str(config.base_url), config.path
+        # A slash at the end is kept: for some APIs /orders and /orders/ are two addresses.
+        self._url = httpx2.URL(f"{base.rstrip('/')}/{path.lstrip('/')}" if path else base)
+        self._secret = [name for name, value in config.params.items() if isinstance(value, SecretRef)]
         self._params = {
             name: value.resolve().get_secret_value() if isinstance(value, SecretRef) else _text(value)
             for name, value in config.params.items()
@@ -157,6 +171,8 @@ class RestSource:
         page: str | None = None if position is None else position["page"]
         if position is not None and page is None:
             return  # the last page was already delivered
+        if position is not None and position.get("style", self._config.pagination) != self._config.pagination:
+            raise PositionExpired("source.pagination has changed, so the saved page means something else")
         seen = {page}
         first_request, resumed = True, page is not None
         records: list[Record | Malformed] = []
@@ -172,8 +188,13 @@ class RestSource:
             body = None if response.status_code == 204 else parse_json(response)
             found = [] if response.status_code == 204 else self._records(body)
             page, stated = next_page(self._config.pagination, self._config.next_cursor_path, response, body)
-            if not stated and found:
-                log.warning("next_page_not_in_response", next_cursor_path=self._config.next_cursor_path)
+            if not stated and found and not self._config.next_cursor_optional:
+                raise SourceError(
+                    f"next_cursor_path {self._config.next_cursor_path!r} is not in the response, so further pages "
+                    "would be missed. Correct it, or set next_cursor_optional: true if the API leaves it out on "
+                    "its last page. For an API without pages use pagination: none"
+                )
+            page = self._without_secrets(page)
             if page is not None and page in seen:
                 raise SourceError(
                     "the API returned a page that was already read; stopping instead of looping forever"
@@ -182,15 +203,56 @@ class RestSource:
             records.extend(found)
             pages += 1
             if page is None or pages == self._config.pages_per_batch:
-                yield Batch(records, {"page": page})
+                yield Batch(records, {"page": page, "style": self._config.pagination})
                 records, pages = [], 0
             if page is None:
                 return
 
+    @property
+    def _pages_are_links(self) -> bool:
+        return self._config.pagination in ("next_url", "link_header")
+
+    def _is_own(self, page: str) -> bool:
+        return origin(httpx2.URL(page)) == origin(self._url)
+
+    def _without_secrets(self, page: str | None) -> str | None:
+        """Many APIs repeat the query in the link to the next page, and that link is saved in the checkpoint.
+
+        The text is only cut. Reading and writing the query again would change other parameters, and with them a
+        page cursor or a signature. On another host a parameter of the same name may be its own, so there only
+        our value counts. An API may also repeat our key under another name, such as `token`. Both names must then
+        look like a secret, because {env: ...} may also hold a tenant or a date that the next page needs.
+        """
+        if page is None or not self._secret or not self._pages_are_links:
+            return page
+        secrets, own = {name.casefold(): self._params[name] for name in self._secret}, self._is_own(page)
+
+        keys = [value for name, value in secrets.items() if _SECRET_NAME.search(name) and len(value) >= 8]
+
+        def is_secret(part: str) -> bool:
+            name, _, value = part.partition("=")
+            found = {unquote(value), unquote_plus(value)}  # some APIs leave a + as it is
+            name = unquote_plus(name).casefold()
+            if name in secrets and (own or secrets[name] in found):
+                return True
+            return _SECRET_NAME.search(name) is not None and any(key in found for key in keys)
+
+        address, _, query = page.partition("#")[0].partition("?")
+        kept = "&".join(part for part in query.split("&") if not is_secret(part))
+        return f"{address}?{kept}" if kept else address
+
+    def _with_secrets(self, page: str) -> str:
+        """Another host must not get them."""
+        if not self._secret or not self._is_own(page):
+            return page
+        added = "&".join(f"{quote(name, safe='')}={quote(self._params[name], safe='')}" for name in self._secret)
+        return f"{page}{'&' if '?' in page else '?'}{added}"
+
     def _fetch(self, bounds: Bounds, page: str | None) -> httpx2.Response:
         config = self._config
-        if page is not None and config.pagination in ("next_url", "link_header"):
-            return self._client.get(httpx2.URL(page))
+        if page is not None and self._pages_are_links:
+            clean = self._without_secrets(page) or page  # an older version may have saved it with the secret
+            return self._client.get(httpx2.URL(self._with_secrets(clean)))
         params = dict(self._params)
         if config.since_param:
             params[config.since_param] = _bound(bounds.lower)

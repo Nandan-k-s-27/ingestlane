@@ -26,9 +26,16 @@ from ingestlane.model import CursorValue
 PIPELINE_NAME = r"^[a-z][a-z0-9_]*$"
 RESERVED_PREFIX = "_ingestlane_"
 WINDOW_FOLDER = "ingest_window"
+SHORT_WAIT = timedelta(minutes=1)
 
 _DECIMAL = re.compile(r"decimal(?:\((\d{1,2}),\s*(\d{1,2})\))?", re.ASCII)
 _INTEGER = re.compile(r"[+-]?\d{1,19}", re.ASCII)
+_PASTED_TOKEN = re.compile(
+    r"(?:gh[opsur]_|[srp]k_(?:live|test)_|whsec_|hf_|npm_|shp(?:at|ca|pa|ss)_|dop_v1_)[A-Za-z0-9]{16,}"
+    r"|github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{16,}|A[KS]IA[A-Z0-9]{16}",
+    re.ASCII,
+)
+"""Tokens that are also legal variable names. An error message would repeat the name, and so the token."""
 
 
 class Strict(BaseModel):
@@ -41,6 +48,13 @@ class SecretRef(Strict):
     """The name of an environment variable, never the secret itself."""
 
     env: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=128)]
+
+    @field_validator("env")
+    @classmethod
+    def _not_the_secret(cls, value: str) -> str:
+        if _PASTED_TOKEN.fullmatch(value):
+            raise ValueError("looks like the secret itself; write the name of the variable that holds it")
+        return value
 
     def resolve(self) -> SecretStr:
         value = os.environ.get(self.env, "").strip()  # a trailing newline from a mounted file is common
@@ -103,11 +117,11 @@ class Cursor(Strict):
 
 
 class RejectPolicy(Strict):
-    """Stop, instead of moving on, when most of a batch is invalid."""
+    """Stop, instead of moving on, when most of a batch, or of the window so far, is invalid."""
 
     max_fraction: Annotated[float, Field(ge=0, le=1)] = 0.5
     min_records: Annotated[int, Field(ge=1)] = 20
-    """Batches smaller than this never trip the limit."""
+    """Fewer records than this never trip the limit."""
 
 
 class DestinationConfig(Strict):
@@ -123,8 +137,8 @@ class DestinationConfig(Strict):
 class SourceConfig(Strict):
     """Base for connector settings. A connector may use any other Pydantic model with the same attributes."""
 
-    identity: ClassVar[tuple[str, ...]] = ()
-    """Fields that decide which data is read. Changing one makes an existing checkpoint meaningless."""
+    identity: ClassVar[tuple[str, ...] | None] = None
+    """Fields that decide which data is read. Changing one makes an existing checkpoint meaningless. None: all."""
     cursor_in_records: ClassVar[bool] = True
     """False if the cursor is not a field of the record, for example a file's modification time."""
 
@@ -200,7 +214,7 @@ class Pipeline[S: SourceConfig](Strict):
             if self.columns[field].type not in {"timestamp", "integer"}:
                 raise ValueError(f"cursor.field {field!r} must be a timestamp or integer column")
         elif field is not None:
-            raise ValueError("cursor.field is not used here: this source follows file modification time")
+            raise ValueError("cursor.field is not used here: the cursor of this source is not a column")
         if self.cursor_type == "integer" and self.cursor.overlap:
             raise ValueError("cursor.overlap is a duration, so it needs a timestamp cursor")
         _ = self.initial_cursor
@@ -238,6 +252,18 @@ class Pipeline[S: SourceConfig](Strict):
             found.append(
                 "cursor.overlap is 0: a record that appears late with an older timestamp will be missed. "
                 "Set an overlap and merge by key in the warehouse"
+            )
+        if self.cursor_type == "integer":
+            found.append(
+                "the cursor is an integer: a row that is committed late with a lower number will be missed. "
+                "Prefer a timestamp cursor with an overlap if several writers insert at the same time"
+            )
+        wait = getattr(self.source, "min_age", None)  # only a source that follows files has one
+        if isinstance(wait, timedelta) and wait < SHORT_WAIT and not self.cursor.overlap:
+            found.append(
+                f"source.min_age is {wait.total_seconds():g} seconds and cursor.overlap is 0: a file that becomes "
+                "visible later than a newer one will be missed. Make min_age longer than your slowest upload, "
+                "or set an overlap and merge by key in the warehouse"
             )
         if self.cursor.overlap and not self.key:
             found.append("cursor.overlap repeats records on purpose, but no key is set to merge them by")

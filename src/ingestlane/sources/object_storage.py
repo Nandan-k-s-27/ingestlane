@@ -6,24 +6,28 @@ that is replaced later is read again as new data.
 
 import csv
 import json
+import os
+import re
 from collections.abc import Generator, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from itertools import batched, islice
 from typing import Annotated, Any, ClassVar, Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import structlog
+from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import glob_translate
 from pydantic import Field, field_validator
 
 from ingestlane.codec import decode, encode
-from ingestlane.config import Pipeline, SourceConfig, reject_credentials
+from ingestlane.config import WINDOW_FOLDER, Pipeline, SourceConfig, reject_credentials
 from ingestlane.errors import SourceError
 from ingestlane.model import Batch, Bounds, Malformed, Position, Record
-from ingestlane.storage import open_filesystem
+from ingestlane.storage import is_storage_error, open_filesystem
+from ingestlane.validation import parse_number
 
 log = structlog.get_logger("ingestlane")
 
@@ -31,6 +35,8 @@ _GLOB = frozenset("*?[")
 _MODIFIED = ("LastModified", "mtime", "last_modified", "updated", "created")
 """Where the different fsspec filesystems put the modification time."""
 _RAW_LIMIT = 10_000
+_FIELD_LIMIT = 16 * 1024 * 1024
+"""Longest CSV field in characters. The limit of Python, 131,072, is shorter than some real documents."""
 
 
 class ObjectStorageConfig(SourceConfig):
@@ -60,7 +66,7 @@ class ObjectStorageConfig(SourceConfig):
     def check(self, pipeline: Pipeline[Any]) -> None:
         here = min((self.url.split(char)[0] for char in _GLOB), key=len).rstrip("/") + "/"
         there = pipeline.destination.url.rstrip("/") + "/"
-        if there.startswith(here):
+        if there.startswith(here) or _reaches(self.url, pipeline.destination.url):
             raise ValueError("destination.url is inside source.url, so the pipeline would read its own output")
 
 
@@ -69,6 +75,8 @@ class _File:
     modified: datetime
     path: str
     size: int
+    tag: str = ""
+    """What the store calls ETag: it changes with the content. Empty if there is none."""
 
 
 class ObjectStorageSource:
@@ -78,13 +86,16 @@ class ObjectStorageSource:
         self._config = config
         self._fields = fields
         self._filesystem, self._path = open_filesystem(config.url)
+        csv.field_size_limit(
+            max(csv.field_size_limit(), _FIELD_LIMIT)
+        )  # one setting for the process, so only raise
 
     @classmethod
     def create(cls, pipeline: Pipeline[Any]) -> "ObjectStorageSource":
-        roots = (
-            (spec.path or name).split(".")[0] if spec.path else name for name, spec in pipeline.columns.items()
-        )
-        return cls(pipeline.source, tuple(dict.fromkeys(roots)))
+        fields = dict[str, None]()
+        for name, spec in pipeline.columns.items():
+            fields |= dict.fromkeys([name] if spec.path is None else [spec.path.split(".")[0], spec.path])
+        return cls(pipeline.source, tuple(fields))
 
     def close(self) -> None:
         """Nothing to release: every file is closed as soon as it has been read."""
@@ -133,16 +144,20 @@ class ObjectStorageSource:
                 found = self._filesystem.find(self._path, detail=True)
         except FileNotFoundError:
             return []
-        except OSError as exc:
-            raise SourceError(f"cannot list {self._config.url}: {exc}") from exc
+        except Exception as exc:
+            if is_storage_error(exc):
+                raise SourceError(f"cannot list {self._config.url}: {exc}") from exc
+            raise
         # Names such as _SUCCESS, _temporary/… and .part belong to the tool that wrote the files. Only look below
         # the folder that was asked for: the folder itself may have any name.
         base = len(self._path.split("/")) if not _GLOB & set(self._path) else self._literal_depth()
         files = [
-            _File(_modified(info), path, int(info.get("size") or 0))
+            _File(_modified(info), path, int(info.get("size") or 0), _tag(info))
             for path, info in found.items()
             if info["type"] == "file" and not any(part.startswith(("_", ".")) for part in path.split("/")[base:])
         ]
+        if links := sum(info["type"] != "file" and bool(info.get("islink")) for info in found.values()):
+            log.warning("links_are_not_followed", count=links, url=self._config.url)
         return sorted(files)
 
     def _literal_depth(self) -> int:
@@ -156,21 +171,41 @@ class ObjectStorageSource:
             info = self._filesystem.info(file.path)
         except FileNotFoundError:
             return False
-        return _modified(info) == file.modified and int(info.get("size") or 0) == file.size
+        except Exception as exc:
+            if is_storage_error(exc):
+                raise SourceError(f"cannot read {file.path}: {exc}") from exc
+            raise
+        tag = _tag(info)
+        return (
+            _same_time(_modified(info), file.modified)
+            and int(info.get("size") or 0) == file.size
+            and (not tag or not file.tag or tag == file.tag)
+        )
 
     def _batches(self, file: _File, skip: int) -> Generator[list[Record | Malformed]]:
         reader = {"parquet": self._parquet, "csv": self._csv, "jsonl": self._jsonl}[self._config.format]
         try:
             yield from reader(file.path, skip)
-        except (pa.ArrowException, OSError, UnicodeDecodeError, EOFError, csv.Error) as exc:
+        # ValueError and OverflowError: a type or a value that Arrow cannot turn into a Python object.
+        except (pa.ArrowException, ValueError, OverflowError, EOFError, csv.Error) as exc:
             raise SourceError(f"cannot read {file.path}: {type(exc).__name__}: {exc}") from exc
+        except Exception as exc:
+            if is_storage_error(exc):
+                raise SourceError(f"cannot read {file.path}: {type(exc).__name__}: {exc}") from exc
+            raise
 
     def _parquet(self, path: str, skip: int) -> Iterator[list[Record | Malformed]]:
-        with self._filesystem.open(path, "rb") as raw, pq.ParquetFile(raw) as file:
+        # pre_buffer would load the chosen columns of the whole file at once instead of one row group.
+        with self._filesystem.open(path, "rb") as raw, pq.ParquetFile(raw, pre_buffer=False) as file:
             groups = list(range(file.num_row_groups))
             while groups and skip >= file.metadata.row_group(groups[0]).num_rows:
                 skip -= file.metadata.row_group(groups.pop(0)).num_rows
-            names = [name for name in self._fields if name in file.schema_arrow.names]
+            present = file.schema_arrow.names
+            names = [name for name in self._fields if name in present]
+            if not names and file.metadata.num_rows:
+                # Arrow returns no rows for no columns. The file would look empty and never be read again.
+                wanted, found = ", ".join(self._fields[:20]), ", ".join(present[:20])
+                raise SourceError(f"{path} has none of the columns {wanted}; it has {found}")
             for chunk in file.iter_batches(self._config.batch_size, row_groups=groups, columns=names):
                 part = chunk.slice(skip) if skip else chunk
                 skip = max(0, skip - chunk.num_rows)
@@ -197,6 +232,37 @@ class ObjectStorageSource:
             lines = (line for line in file if line.strip())
             for chunk in batched(islice(lines, skip, None), self._config.batch_size):
                 yield [_json_record(line) for line in chunk]
+
+
+def _reaches(source: str, destination: str) -> bool:
+    """True if reading `source` would find files written to `destination`, however the two paths are spelled."""
+    here, there = _absolute(source), _absolute(destination)
+    if here is None or there is None:
+        return False
+    if _GLOB & set(source):
+        sample = f"{there}/{WINDOW_FOLDER}=w/part-00000000.parquet"
+        return re.match(glob_translate(here), sample) is not None
+    here = f"{here.rstrip('/')}/"
+    below = f"{there}/".removeprefix(here)  # names with _ or . are never read, so output there does no harm
+    return f"{there}/".startswith(here) and not any(part.startswith(("_", ".")) for part in below.split("/"))
+
+
+def _absolute(url: str) -> str | None:
+    """One spelling for a local path. None for a store, where a path cannot be written in two ways."""
+    if "://" in url and not url.startswith(("file://", "local://")):
+        return None
+    path: str = os.path.normcase(os.path.normpath(LocalFileSystem._strip_protocol(url)))
+    return path.replace("\\", "/")
+
+
+def _tag(info: dict[str, Any]) -> str:
+    return str(info.get("ETag") or "").strip('"')
+
+
+def _same_time(one: datetime, other: datetime) -> bool:
+    """Some S3-compatible stores list milliseconds, but report whole seconds for a single object."""
+    rounded = not one.microsecond or not other.microsecond
+    return one == other or (rounded and abs(one - other) < timedelta(seconds=1))
 
 
 def _position(file: _File, rows: int) -> Position:
@@ -232,7 +298,7 @@ def _csv_record(header: list[str], row: list[str]) -> Record | Malformed:
 
 def _json_record(line: str) -> Record | Malformed:
     try:
-        record = json.loads(line, parse_float=Decimal)
+        record = json.loads(line, parse_float=parse_number)
     except (ValueError, RecursionError):
         return Malformed(line.rstrip("\n")[:_RAW_LIMIT], "is not valid JSON")
     if not isinstance(record, dict):

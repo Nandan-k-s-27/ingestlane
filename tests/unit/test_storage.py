@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from ingestlane.destinations.object_storage import plain
 from ingestlane.errors import CheckpointError, ConfigError, DestinationError, PipelineLocked
 from ingestlane.model import Bounds, OutputBatch, PipelineState, Problem, Reject, Window, WindowState
 from ingestlane.storage import open_filesystem
-from tests.support import read_rejects, read_rows
+from tests.support import read_manifests, read_rejects, read_rows
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 WINDOW = Window("w1", Bounds(T0, True, T0), T0)
@@ -101,15 +101,40 @@ def test_a_failed_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.Monke
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
 
 
+def test_a_failed_replacement_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    destination = ObjectStorageDestination(str(tmp_path), COLUMNS)
+    destination.write(batch(0, 1))
+
+    def full(_: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(DestinationError):
+        destination.write(batch(0, 2))
+    assert [row["id"] for row in read_rows(tmp_path)] == [1]
+
+
 def test_manifest(tmp_path: Path) -> None:
     destination = ObjectStorageDestination(str(tmp_path), COLUMNS)
     destination.write(batch(0, 1, 2))
-    destination.commit(WindowState(WINDOW, 1, rows=2))
+    later = T0 + timedelta(days=1)
+    destination.commit(WindowState(replace(WINDOW, bounds=Bounds(T0, True, later)), 1, rows=2))
     destination.commit(WindowState(replace(WINDOW, id="empty"), 1))
     manifests = list((tmp_path / "_manifests").iterdir())
     assert [path.name for path in manifests] == ["w1.json"]
     body = json.loads(manifests[0].read_text())
     assert (body["rows"], body["files"]) == (2, ["ingest_window=w1/part-00000000.parquet"])
+    assert (body["lower"], body["lower_inclusive"], body["upper"]) == (T0.isoformat(), True, later.isoformat())
+
+
+def test_a_window_that_starts_again_has_no_manifest(root: str) -> None:
+    destination = ObjectStorageDestination(root, COLUMNS)
+    destination.write(batch(0, 1))
+    destination.commit(WindowState(WINDOW, 1, rows=1))
+    destination.rollback(WINDOW, 1)
+    assert len(read_manifests(root)) == 1
+    destination.rollback(WINDOW, 0)
+    assert read_manifests(root) == []
 
 
 def test_rejects_hold_any_value() -> None:
@@ -124,6 +149,12 @@ def test_rejects_hold_any_value() -> None:
 def test_unknown_storage() -> None:
     with pytest.raises(ConfigError, match="unsupported storage"):
         open_filesystem("nope://bucket")
+
+
+def test_storage_that_needs_a_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "gcsfs", None)
+    with pytest.raises(ConfigError, match="gs storage needs an extra package"):
+        open_filesystem("gs://bucket")
 
 
 keys = (
@@ -155,7 +186,7 @@ def test_codec_refuses_what_cannot_be_ordered() -> None:
             decode(saved)
 
 
-STATE = PipelineState("f", T0, WindowState(WINDOW, 3, {"page": "x"}, T0, 10, 1))
+STATE = PipelineState("f", T0, WindowState(WINDOW, 3, {"page": "x"}, T0, 10, 1, "s"))
 
 
 @pytest.mark.parametrize(
@@ -173,6 +204,9 @@ def test_state_round_trip(tmp_path: Path, state: PipelineState) -> None:
 
 
 def test_damaged_and_newer_checkpoints(tmp_path: Path) -> None:
+    older = dumps(STATE).replace(', "shape": "s"', "")
+    assert older != dumps(STATE)
+    assert loads(older).window == replace(STATE.window, shape="")  # type: ignore[type-var]
     with pytest.raises(CheckpointError, match="damaged"):
         loads('{"fingerprint": "x"}')
     store = SqliteCheckpoints(tmp_path)

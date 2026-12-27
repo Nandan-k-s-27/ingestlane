@@ -42,7 +42,7 @@ def test_github_issues(
     pipeline = load_pipeline(Path(__file__).parents[2] / "examples" / "github_issues.yml")
     with recorder.use_cassette("github_issues.yaml") as cassette:
         summary = run_pipeline(pipeline, checkpoints=MemoryCheckpoints(), now=datetime(2026, 12, 23, tzinfo=UTC))
-    assert len(cassette) > 1, "the example must cover more than one page"
+    assert cassette.play_count == len(cassette) > 1, "every recorded page must be asked for"
     rows = read_rows("landing/github_issues")
     assert summary.rows == len(rows) == len({row["number"] for row in rows})
     assert summary.watermark == max(row["updated_at"] for row in rows)

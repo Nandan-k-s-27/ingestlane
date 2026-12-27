@@ -30,13 +30,19 @@ def run_pipeline(
     `source`, `destination`, `checkpoints` and `now` replace the configured parts, mainly for tests.
     """
     own_source = source is None
-    source = source or load_connector(pipeline.source.type).create(pipeline)
+    if source is None:
+        source = load_connector(pipeline.source.type).create(pipeline)
     try:
+        # `is None`, not `or`: a store that counts its entries is false while it is empty.
+        if destination is None:
+            destination = ObjectStorageDestination(pipeline.destination.url, pipeline.columns)
+        if checkpoints is None:
+            checkpoints = SqliteCheckpoints(default_state_dir())
         runner = Runner(
             pipeline,
             source,
-            destination or ObjectStorageDestination(pipeline.destination.url, pipeline.columns),
-            checkpoints or SqliteCheckpoints(default_state_dir()),
+            destination,
+            checkpoints,
             clock=utc_now if now is None else lambda: now,
         )
         return runner.run()

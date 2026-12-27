@@ -18,6 +18,10 @@ class JsonFeedConfig(SourceConfig):
     file: Path
     batch_size: int = 100
 
+    def check(self, pipeline: Pipeline[Any]) -> None:
+        if pipeline.cursor_type != "timestamp":
+            raise ValueError("a JSON Feed is ordered by date_published, so cursor.field must be a timestamp")
+
 
 class JsonFeedSource:
     config_model = JsonFeedConfig
@@ -38,7 +42,7 @@ class JsonFeedSource:
     def read(self, bounds: Bounds, position: Position | None) -> Iterator[Batch]:
         """Page by (date, id), never by index: a new item at the top of the feed shifts every index."""
         after = tuple(position["after"]) if position else None
-        items = sorted((self._key(item), item["id"], item) for item in self._items())
+        items = sorted(self._entries(), key=lambda entry: entry[:2])
         todo = [
             entry
             for entry in items
@@ -50,12 +54,13 @@ class JsonFeedSource:
             page = todo[start : start + self._config.batch_size]
             yield Batch([item for _, _, item in page], {"after": list(page[-1][:2])})
 
-    def _key(self, item: dict[str, Any]) -> str:
-        return datetime.fromisoformat(item["date_published"]).astimezone(UTC).isoformat(timespec="microseconds")
-
-    def _items(self) -> list[dict[str, Any]]:
+    def _entries(self) -> Iterator[tuple[str, str, dict[str, Any]]]:
+        """An item without a date or an id has no place in the order, so it is a problem of the whole feed."""
         try:
-            items: list[dict[str, Any]] = json.loads(self._config.file.read_text(encoding="utf-8"))["items"]
-        except (OSError, ValueError, KeyError) as exc:
-            raise SourceError(f"{self._config.file} is not a JSON Feed: {exc}") from exc
-        return items
+            for item in json.loads(self._config.file.read_text(encoding="utf-8"))["items"]:
+                published = datetime.fromisoformat(item["date_published"])
+                if published.tzinfo is None:
+                    raise ValueError(f"{item['date_published']!r} has no time zone")
+                yield published.astimezone(UTC).isoformat(timespec="microseconds"), str(item["id"]), item
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+            raise SourceError(f"{self._config.file} is not a JSON Feed: {type(exc).__name__}: {exc}") from exc

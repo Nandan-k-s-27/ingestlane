@@ -13,7 +13,8 @@ GROUP = "ingestlane.sources"
 class Connector(Protocol):
     """What the entry point must point at. A class with these two members is enough."""
 
-    config_model: type[SourceConfig]
+    @property
+    def config_model(self) -> type[SourceConfig]: ...
 
     def create(self, pipeline: Pipeline[Any]) -> Source: ...
 
@@ -40,4 +41,9 @@ def load_connector(kind: str) -> Connector:
         raise ConfigError(f"connector {kind!r} could not be imported: {exc}") from exc
     if not hasattr(connector, "config_model") or not hasattr(connector, "create"):
         raise ConfigError(f"connector {kind!r} must have config_model and create")
+    model = connector.config_model
+    identity = getattr(model, "identity", None)
+    settings = {*model.model_fields, *model.model_computed_fields}
+    if isinstance(identity, tuple) and (unknown := [name for name in identity if name not in settings]):
+        raise ConfigError(f"connector {kind!r} lists {', '.join(unknown)} in identity, but has no such setting")
     return cast(Connector, connector)

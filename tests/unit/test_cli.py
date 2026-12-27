@@ -6,6 +6,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,10 @@ import structlog
 from examples.demo_api.server import TOKEN, make_orders, running
 from ingestlane.checkpoints import SqliteCheckpoints
 from ingestlane.cli import main
+from ingestlane.model import Bounds, PipelineState, Window, WindowState
 from tests.support import ids, read_rejects
 
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
 DEFINITION = """
 name: orders
 source:
@@ -90,6 +93,32 @@ def test_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pyt
         assert "wrong-but-secret" not in error
         monkeypatch.delenv("PARTNER_API_TOKEN")
         assert main(["run", path]) == 2
+
+
+def test_state_of_an_unfinished_window(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    window = Window("w1", Bounds(T0, True, T0 + timedelta(days=1)), T0)
+    state = PipelineState("f", None, WindowState(window, 3, {"page": "x"}, T0, 10, 2))
+    SqliteCheckpoints(tmp_path / "state").save("orders", state)
+    assert main(["state", "orders"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "pipeline": "orders",
+        "watermark": None,
+        "unfinished_window": {
+            "id": "w1",
+            "lower": "2026-01-01T00:00:00+00:00",
+            "upper": "2026-01-02T00:00:00+00:00",
+            "batches_done": 3,
+            "rows": 10,
+            "rejected": 2,
+        },
+    }
+
+
+def test_run_shows_the_warnings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with running(make_orders(1)) as server:
+        assert main(["run", write(tmp_path, server.url), "--log-json"]) == 0
+    messages = [json.loads(line).get("message", "") for line in capsys.readouterr().err.splitlines()]
+    assert any("the token travels unencrypted" in message for message in messages)
 
 
 @pytest.mark.parametrize("name", ["../../orders", "orders.yml", ""])

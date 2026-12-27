@@ -20,7 +20,7 @@ from typing import Any
 import structlog
 
 from ingestlane.config import Pipeline, RejectPolicy
-from ingestlane.errors import CheckpointError, PositionExpired, RejectThresholdExceeded
+from ingestlane.errors import CheckpointError, PositionExpired, RejectThresholdExceeded, SourceError
 from ingestlane.model import (
     Bounds,
     CheckpointStore,
@@ -65,14 +65,28 @@ class RunSummary:
 
 
 def fingerprint(pipeline: Pipeline[Any]) -> str:
-    """Identify the data a checkpoint belongs to. Speed settings such as batch size are left out on purpose."""
+    """Identify the data a checkpoint belongs to. Speed settings such as batch size are left out on purpose.
+
+    A connector that does not say which settings matter gets all of them: better one refusal too many than a
+    checkpoint that skips data.
+    """
     source = pipeline.source.model_dump(mode="json")
+    identity = getattr(pipeline.source, "identity", None)
+    cursor = pipeline.cursor.field
+    path = pipeline.columns[cursor].path if cursor else None
     parts = {
         "type": pipeline.source.type,
-        "source": {name: source[name] for name in pipeline.source.identity},
-        "cursor": [pipeline.cursor.field, pipeline.cursor_type],
+        "source": source if identity is None else {name: source[name] for name in identity},
+        "cursor": [cursor, pipeline.cursor_type, *([path] if path and path != cursor else [])],
         "key": pipeline.key,
     }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def shape(pipeline: Pipeline[Any]) -> str:
+    """Identify what the files of one window have in common: the columns, their order and the folder."""
+    columns = pipeline.model_dump(mode="json")["columns"]
+    parts = [list(columns.items()), pipeline.destination.url]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -86,7 +100,7 @@ class Runner:
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._name = pipeline.name
-        self._fingerprint = fingerprint(pipeline)
+        self._fingerprint, self._shape = fingerprint(pipeline), shape(pipeline)
         self._initial = pipeline.initial_cursor
         self._overlap: timedelta = pipeline.cursor.overlap
         self._policy: RejectPolicy = pipeline.rejects
@@ -100,14 +114,18 @@ class Runner:
         summary = RunSummary(self._name)
         with self._checkpoints.lock(self._name):
             state = self._load()
-            if state.window is not None:
-                summary.resumed = True
-                self._log.info("resuming", window=state.window.window.id, batches_done=state.window.sequence)
-                state = self._finish(state, summary)
-            if (opened := self._open(state)) is not None:
-                state = self._finish(opened, summary)
-            else:
-                self._log.info("nothing_new")
+            try:
+                if state.window is not None:
+                    summary.resumed = True
+                    self._log.info("resuming", window=state.window.window.id, batches_done=state.window.sequence)
+                    state = self._finish(self._same_shape(state, state.window), summary)
+                if (opened := self._open(state)) is not None:
+                    state = self._finish(opened, summary)
+                else:
+                    self._log.info("nothing_new")
+            except RejectThresholdExceeded:
+                self._report_schema_drift(summary, stopped=True)  # the most likely reason
+                raise
         self._report_schema_drift(summary)
         summary.watermark = state.watermark
         summary.seconds = monotonic() - started
@@ -119,10 +137,26 @@ class Runner:
             self._log.info("first_run", starting_from=str(self._initial))
             return PipelineState(self._fingerprint)
         if state.fingerprint != self._fingerprint:
-            raise CheckpointError(
+            message = (
                 f"the checkpoint of {self._name} was made for a different source, cursor or key. "
                 f"Give the pipeline a new name, or run: ingestlane state {self._name} --reset"
             )
+            if state.watermark is not None:
+                message += f". To go on from where it was, first set cursor.initial to {_text(state.watermark)}"
+            raise CheckpointError(message)
+        return state
+
+    def _same_shape(self, state: PipelineState, progress: WindowState) -> PipelineState:
+        """One window must not hold files with different columns, or be split between two folders."""
+        if progress.shape == self._shape:
+            return state
+        if progress.shape:
+            self._log.warning(
+                "definition_changed_restarting_window", window=progress.window.id, batches=progress.sequence
+            )
+            progress = WindowState(progress.window)
+        state = replace(state, window=replace(progress, shape=self._shape))
+        self._checkpoints.save(self._name, state)
         return state
 
     def _open(self, state: PipelineState) -> PipelineState | None:
@@ -134,7 +168,7 @@ class Runner:
             return None
         digest = hashlib.sha256(f"{self._name}|{planned}".encode()).hexdigest()[:8]
         window = Window(f"{now.astimezone(UTC):%Y%m%dT%H%M%S%fZ}-{digest}", planned, now)
-        opened = replace(state, window=WindowState(window))
+        opened = replace(state, window=WindowState(window, shape=self._shape))
         self._checkpoints.save(self._name, opened)
         self._log.info("window_opened", window=window.id, lower=str(planned.lower), upper=str(planned.upper))
         return opened
@@ -158,7 +192,7 @@ class Runner:
                 raise
             # Rolling back to batch 0 removes this window's earlier batches, so reading it again repeats nothing.
             self._log.warning("position_expired_restarting_window", reason=str(exc))
-            state = replace(state, window=WindowState(state.window.window))
+            state = replace(state, window=WindowState(state.window.window, shape=self._shape))
             self._checkpoints.save(self._name, state)
             state = self._drain(state, summary)
         return self._complete(state, summary)
@@ -169,10 +203,24 @@ class Runner:
         batches = self._source.read(progress.window.bounds, progress.position)
         try:
             for batch in batches:
+                if batch.high is not None and progress.window.bounds.is_after(batch.high):
+                    # The watermark would move past records that no window has covered.
+                    raise SourceError(
+                        f"the connector returned a batch up to {_text(batch.high)}, after the end of the window"
+                    )
                 checked = self._validator.check(batch.records, progress.window.bounds)
                 output = OutputBatch(progress.window, progress.sequence, checked.rows, checked.rejects)
                 self._destination.write(output)
-                self._enforce_reject_limit(output)
+                try:
+                    self._enforce_reject_limit(output, progress)
+                except RejectThresholdExceeded:
+                    alone = self._too_many(len(output.rejects), len(output.rejects) + len(output.rows))
+                    if progress.rejected and not alone:
+                        # Earlier batches of this window were part of the problem. Read them again as well, or a
+                        # repaired source would be stopped by what they left behind.
+                        again = WindowState(progress.window, shape=self._shape)
+                        self._checkpoints.save(self._name, replace(state, window=again))
+                    raise
 
                 progress = replace(
                     progress,
@@ -201,15 +249,26 @@ class Runner:
                 close()  # a generator may hold an open file
         return state
 
-    def _enforce_reject_limit(self, output: OutputBatch) -> None:
-        """Runs after the rejects file is written and before the checkpoint, so the reasons are there to read."""
-        rejected, total = len(output.rejects), len(output.rejects) + len(output.rows)
-        if total >= self._policy.min_records and rejected / total > self._policy.max_fraction:
+    def _enforce_reject_limit(self, output: OutputBatch, before: WindowState) -> None:
+        """Runs after the rejects file is written and before the checkpoint, so the reasons are there to read.
+
+        Small batches are too short to judge alone, so the window up to here is looked at as well.
+        """
+        rejected, total, where = len(output.rejects), len(output.rejects) + len(output.rows), "batch"
+        if rejected and not self._too_many(rejected, total):
+            rejected, total = rejected + before.rejected, total + before.rejected + before.rows
+            where = "the window up to batch"
+        if self._too_many(rejected, total):
             rules = sorted({f"{p.column or 'record'}: {p.rule}" for r in output.rejects for p in r.problems})
             raise RejectThresholdExceeded(
-                f"{rejected} of {total} records in batch {output.batch_id} are invalid ({', '.join(rules[:5])}). "
-                "The checkpoint has not moved; see the rejects file, fix the definition and run again"
+                f"{rejected} of {total} records in {where} {output.batch_id} are invalid "
+                f"({', '.join(rules[:5])}). "
+                "See the rejects file, fix the definition or the source, and run again: these records are read "
+                "again. If they are expected, change rejects.max_fraction or rejects.min_records"
             )
+
+    def _too_many(self, rejected: int, total: int) -> bool:
+        return total >= self._policy.min_records and rejected / total > self._policy.max_fraction
 
     def _complete(self, state: PipelineState, summary: RunSummary) -> PipelineState:
         progress = _in_flight(state)
@@ -225,11 +284,11 @@ class Runner:
         )  # fmt: skip
         return done
 
-    def _report_schema_drift(self, summary: RunSummary) -> None:
+    def _report_schema_drift(self, summary: RunSummary, stopped: bool = False) -> None:
         if self._validator.unexpected:
             names = sorted(self._validator.unexpected)
             self._log.warning("fields_not_in_definition", count=len(names), fields=names[:20])
-        if summary.rows + summary.rejected and self._validator.never_seen:
+        if (stopped or summary.rows + summary.rejected) and self._validator.never_seen:
             self._log.warning("columns_never_received", columns=sorted(self._validator.never_seen))
         if summary.deferred:
             self._log.warning("records_newer_than_this_run", count=summary.deferred)
@@ -239,6 +298,10 @@ def _in_flight(state: PipelineState) -> WindowState:
     if state.window is None:  # pragma: no cover - a bug in this module
         raise RuntimeError("no window is open")
     return state.window
+
+
+def _text(value: CursorValue | None) -> str:
+    return value.isoformat() if isinstance(value, datetime) else str(value)
 
 
 def _highest(*values: CursorValue | None) -> CursorValue | None:

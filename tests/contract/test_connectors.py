@@ -5,6 +5,7 @@ import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import SkipTest
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -12,7 +13,8 @@ import pytest
 import sqlalchemy as sa
 
 from examples.demo_api.server import TOKEN, make_orders, running
-from ingestlane.model import Bounds
+from ingestlane.model import Batch, Bounds, Position, Source
+from ingestlane.registry import Connector
 from ingestlane.sources.database import DatabaseConfig, DatabaseSource
 from ingestlane.sources.object_storage import ObjectStorageConfig, ObjectStorageSource
 from ingestlane.sources.rest import RestConfig, RestSource
@@ -48,6 +50,7 @@ class TestRest(SourceContract):
             now=NOW,
             identify=lambda record: record["order_id"],
             add_newer=lambda: self.server.orders.append(make_orders(records + 1)[-1]),
+            move_first=lambda: self.server.orders.pop(0),
         )
 
 
@@ -68,6 +71,12 @@ class TestDatabase(SourceContract):
                 connection.execute(sa.text("INSERT INTO t VALUES (:id, :at)"), {"id": number, "at": at})
         engine.dispose()
 
+    def delete_first(self) -> None:
+        engine = sa.create_engine(self.url)
+        with engine.begin() as connection:
+            connection.execute(sa.text("DELETE FROM t WHERE id = 0"))
+        engine.dispose()
+
     def make(self, records: int) -> SourceCase:
         self.insert(range(records))
         config = DatabaseConfig.model_validate(
@@ -79,6 +88,7 @@ class TestDatabase(SourceContract):
             now=NOW,
             identify=lambda record: record["id"],
             add_newer=lambda: self.insert(range(40, 41)),
+            move_first=self.delete_first,
         )
 
 
@@ -111,3 +121,58 @@ class TestObjectStorage(SourceContract):
             identify=lambda record: record["id"],
             add_newer=lambda: self.add("a_new_one", range(100, 105), T0 + timedelta(hours=1)),
         )
+
+
+class OffsetSource:
+    """Pages by index, which is wrong: when a record leaves the list, the next one is skipped."""
+
+    def __init__(self, records: list[int]) -> None:
+        self.records = records
+
+    def plan(self, bounds: Bounds, now: datetime) -> Bounds | None:
+        return Bounds(bounds.lower, bounds.lower_inclusive, now)
+
+    def read(self, bounds: Bounds, position: Position | None) -> Iterator[Batch]:
+        for at in range(position["at"] if position else 0, len(self.records), 3):
+            yield Batch([{"id": number} for number in self.records[at : at + 3]], {"at": at + 3}, high=T0)
+
+    def close(self) -> None: ...
+
+
+class _Offset(SourceContract):
+    def make(self, records: int) -> SourceCase:
+        numbers = list(range(records))
+        return SourceCase(
+            open=lambda: OffsetSource(numbers),
+            bounds=Bounds(T0, True),
+            now=NOW,
+            identify=lambda record: record["id"],
+            move_first=lambda: numbers.pop(0),
+        )
+
+
+def test_the_contract_finds_paging_by_index() -> None:
+    _Offset().test_resumes_after_every_batch()
+    with pytest.raises(AssertionError, match="must name a record"):
+        _Offset().test_a_record_that_leaves_the_window_hides_no_other()
+    with pytest.raises(SkipTest, match="add_newer"):
+        _Offset().test_newer_record_does_not_move_the_boundaries()
+
+
+def test_a_batch_beyond_the_window_fails_the_contract() -> None:
+    class Beyond(_Offset):
+        def make(self, records: int) -> SourceCase:
+            case = super().make(records)
+            case.now = T0 - timedelta(days=1)
+            return case
+
+    with pytest.raises(AssertionError, match="move the cursor too far"):
+        Beyond().test_high_stays_inside_the_window()
+
+
+def test_a_typed_connector_matches_the_protocol() -> None:
+    """mypy checks the assignments: a connector with its own settings class must be accepted."""
+    connectors: list[Connector] = [RestSource, DatabaseSource, ObjectStorageSource]
+    source: Source = OffsetSource([])
+    assert connectors
+    assert source

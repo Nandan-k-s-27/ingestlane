@@ -1,10 +1,11 @@
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, ClassVar, Literal
 
 import pytest
 
-from ingestlane.config import SecretRef, load_pipeline, parse_pipeline
+from ingestlane.config import SecretRef, SourceConfig, load_pipeline, parse_pipeline
 from ingestlane.errors import ConfigError
 from ingestlane.registry import load_connector
 from ingestlane.runner import fingerprint
@@ -104,11 +105,48 @@ def test_database_columns_have_no_path() -> None:
     assert "path is not supported" in problem(source=source, columns=columns)
 
 
-@pytest.mark.parametrize("pasted", ["sk-live-51Habc", {"env": "sk-live-51Habc"}])
+@pytest.mark.parametrize(
+    ("source", "destination", "refused"),
+    [
+        ("./data", "data/out", True),
+        ("data", "./data/out", True),
+        ("data", "other/../data/out", True),
+        ("data/", str(Path("data/out").absolute()), True),
+        ("data", "data", True),
+        ("./data/*/*.parquet", "data", True),
+        ("./data/**", "data/out", True),
+        ("data", "data_out", False),
+        ("./data", "data/_out", False),
+        ("*.csv", "landing", False),
+        ("s3://raw/orders", "orders", False),
+    ],
+)
+def test_the_same_folder_spelled_differently(source: str, destination: str, refused: bool) -> None:
+    changes = {
+        "source": FILES | {"url": source},
+        "cursor": {"initial": "2026-01-01T00:00:00Z"},
+        "destination": {"type": "object_storage", "url": destination},
+    }
+    if refused:
+        assert "read its own output" in problem(**changes)
+    else:
+        pipeline(**changes)
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        "sk-live-51Habc",
+        {"env": "sk-live-51Habc"},
+        {"env": "ghp_" + "51Habc" * 6},  # built from parts, so that no secret scanner takes it for a real one
+        {"env": "sk_live_" + "51Habc" * 4},
+        {"env": "AKIA" + "51HABC" * 2 + "51HA"},
+    ],
+)
 def test_a_pasted_secret_is_refused_and_not_repeated(pasted: object) -> None:
     message = problem(source=REST | {"token": pasted})
     assert "source.token" in message
-    assert "51Habc" not in message
+    assert "51habc" not in message.lower()
 
 
 def test_secret_reference(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,6 +154,13 @@ def test_secret_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = SecretRef(env="SOME_TOKEN").resolve()
     assert secret.get_secret_value() == "abc"
     assert "abc" not in repr(secret)
+    for name in (
+        "npm_config_registry_token",
+        "hf_inference_api_token",
+        "ghp_token",
+        "github_pat_for_reading_issues",
+    ):
+        assert SecretRef(env=name).env == name
     monkeypatch.setenv("SOME_TOKEN", " ")
     with pytest.raises(ConfigError, match="SOME_TOKEN is not set or empty"):
         SecretRef(env="SOME_TOKEN").resolve()
@@ -183,11 +228,87 @@ def test_warnings() -> None:
         assert part in text
 
 
+def test_warnings_for_files_and_integer_cursors() -> None:
+    def text(**changes: Any) -> str:
+        return "\n".join(pipeline(**changes).warnings())
+
+    start = "2026-01-01T00:00:00Z"
+    assert "longer than your slowest upload" in text(source=FILES, cursor={"initial": start})
+    assert "slowest upload" not in text(source=FILES, cursor={"initial": start, "overlap": "PT1H"})
+    assert "slowest upload" not in text(source=FILES | {"min_age": "PT1H"}, cursor={"initial": start})
+    numbers = {"columns": {"order_id": "integer"}, "cursor": {"field": "order_id", "initial": 0}}
+    assert "committed late with a lower number" in text(**numbers)
+    assert "committed late" not in text()
+    secret = REST | {"base_url": "http://x.example", "params": {"sig": {"env": "S"}}}
+    assert "params.sig travels unencrypted" in text(source=secret)
+
+
+SECRETS = (
+    "token access_token api_key apikey X-Api-Key key sig signature password passwd pwd secret client_secret auth"
+)
+SECRETS += " authorization oauth_token access_key session_id sessionid credential credentials appid"
+HARMLESS = "author authority max_tokens tokens_per_page keyword sort_key monkey sigma design page limit key_type"
+
+
+@pytest.mark.parametrize(
+    ("name", "secret"), [(n, True) for n in SECRETS.split()] + [(n, False) for n in HARMLESS.split()]
+)
+def test_names_of_secret_parameters(name: str, secret: bool) -> None:
+    source = REST | {"params": {name: "abc"}}
+    if secret:
+        assert "looks like a secret" in problem(source=source)
+    else:
+        pipeline(source=source)
+
+
 def test_fingerprint_follows_the_data_not_the_speed() -> None:
     base = fingerprint(pipeline())
     assert fingerprint(pipeline(source=REST | {"rate_limit": {"requests": 99}})) == base
     assert fingerprint(pipeline(source=REST | {"path": "/v2/orders"})) != base
     assert fingerprint(pipeline(key=[])) != base
+    columns = {"order_id": "string", "updated_at": "timestamp", "created_at": "timestamp"}
+    start = "2026-01-01T00:00:00Z"
+    assert fingerprint(pipeline(columns=columns)) == base
+    assert fingerprint(pipeline(columns=columns, cursor={"field": "created_at", "initial": start})) != base
+    nested = columns | {"updated_at": {"type": "timestamp", "path": "meta.updated_at"}}
+    assert fingerprint(pipeline(columns=nested)) != base
+    same = columns | {"updated_at": {"type": "timestamp", "path": "updated_at"}}
+    assert fingerprint(pipeline(columns=same)) == base
+
+
+def test_a_connector_that_names_no_identity_gets_all_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ingestlane import registry
+
+    class Forgetful(SourceConfig):
+        type: Literal["x"]
+        account: str = "a"
+
+    class Speed(Forgetful):
+        identity: ClassVar[tuple[str, ...]] = ()
+
+    class Typo(Forgetful):
+        identity: ClassVar[tuple[str, ...]] = ("acount",)
+
+    def prints(model: type[SourceConfig]) -> set[str]:
+        class Plugin:
+            config_model = model
+            create = None
+
+        point = SimpleNamespace(value="x", load=lambda: Plugin)
+        monkeypatch.setattr(registry, "available", lambda: {"x": [point]})
+        return {fingerprint(pipeline(source={"type": "x", "account": name})) for name in "ab"}
+
+    assert len(prints(Forgetful)) == 2
+    assert len(prints(Speed)) == 1
+    with pytest.raises(ConfigError, match="lists acount in identity"):
+        prints(Typo)
+
+    class Dynamic(Forgetful):
+        @property
+        def identity(self) -> tuple[str, ...]:  # type: ignore[override]
+            return ("account",)
+
+    assert len(prints(Dynamic)) == 2
 
 
 def test_registry_rejects_a_broken_or_ambiguous_plugin(monkeypatch: pytest.MonkeyPatch) -> None:

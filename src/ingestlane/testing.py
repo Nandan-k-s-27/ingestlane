@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from unittest import SkipTest
 
 from ingestlane.model import Batch, Bounds, Malformed, Position, Source
 
@@ -23,8 +24,12 @@ class SourceCase:
     now: datetime
     identify: Callable[[dict[str, Any]], object]
     """The unique value of a record."""
-    add_newer: Callable[[], None] | None = None
-    """Add a record after the window was planned, if the source allows it."""
+    add_newer: Callable[[], object] | None = None
+    """Add a record newer than the window, as a running source would. Put it where it disturbs paging most, for
+    example first in the list. None skips the check."""
+    move_first: Callable[[], object] | None = None
+    """Take the first record that `read` returns out of the window, as an update of that record would. None skips
+    the check, which is the one that finds paging by index or offset."""
 
 
 class SourceContract(ABC):
@@ -90,7 +95,7 @@ class SourceContract(ABC):
     def test_newer_record_does_not_move_the_boundaries(self) -> None:
         case = self.make(10)
         if case.add_newer is None:
-            return
+            raise SkipTest("add_newer is not set")
         bounds = self._plan(case)
         before = self._read(case, bounds)
         case.add_newer()
@@ -98,3 +103,19 @@ class SourceContract(ABC):
         assert [self._ids(case, [b]) for b in after][: len(before) - 1] == [self._ids(case, [b]) for b in before][
             :-1
         ]
+
+    def test_a_record_that_leaves_the_window_hides_no_other(self) -> None:
+        case = self.make(10)
+        if case.move_first is None:
+            raise SkipTest("move_first is not set")
+        bounds = self._plan(case)
+        whole = self._read(case, bounds)
+        case.move_first()
+        rest = self._read(case, bounds, json.loads(json.dumps(dict(whole[0].position))))
+        assert self._ids(case, rest) == self._ids(case, whole[1:]), "the position must name a record, not a count"
+
+    def test_high_stays_inside_the_window(self) -> None:
+        case = self.make(10)
+        bounds = self._plan(case)
+        for batch in self._read(case, bounds):
+            assert batch.high is None or not bounds.is_after(batch.high), "it would move the cursor too far"
