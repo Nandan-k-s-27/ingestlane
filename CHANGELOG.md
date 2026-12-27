@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0 a minor version may break the API.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-28)
 
 - REST, database and object storage connectors, found through entry points.
 - Windows with a saved upper bound, checkpoints after every batch, rollback of unfinished work.
