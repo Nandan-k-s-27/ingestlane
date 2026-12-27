@@ -121,6 +121,47 @@ def test_run_shows_the_warnings(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert any("the token travels unencrypted" in message for message in messages)
 
 
+def events(stderr: str) -> dict[str, dict[str, Any]]:
+    return {
+        body["event"]: body for line in stderr.splitlines() if line.startswith("{") for body in [json.loads(line)]
+    }
+
+
+def test_a_run_ends_with_one_event_for_monitoring(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with running(make_orders(5, invalid_every=0)) as server:
+        assert main(["run", write(tmp_path, server.url), "--log-json"]) == 0
+    logged = events(capsys.readouterr().err)
+    assert logged["run_complete"]["rows"] == 5
+    assert "run_failed" not in logged
+
+
+def test_a_failed_run_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PARTNER_API_TOKEN", "wrong-but-secret")
+    with running(make_orders(5)) as server:
+        assert main(["run", write(tmp_path, server.url), "--log-json"]) == 1
+    error = capsys.readouterr().err
+    failed = events(error)["run_failed"]
+    assert (failed["level"], failed["pipeline"], failed["error"]) == ("error", "orders", "ApiStatusError")
+    assert "401" in failed["message"]
+    assert "wrong-but-secret" not in error
+
+
+def test_an_unexpected_error_is_logged_without_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("a value from a record")
+
+    monkeypatch.setattr("ingestlane.cli.run_pipeline", broken)
+    with pytest.raises(RuntimeError):
+        main(["run", write(tmp_path, "http://127.0.0.1:1"), "--log-json"])
+    failed = events(capsys.readouterr().err)["run_failed"]
+    assert failed["error"] == "RuntimeError"
+    assert "message" not in failed
+
+
 @pytest.mark.parametrize("name", ["../../orders", "orders.yml", ""])
 def test_state_wants_a_name_not_a_path(name: str) -> None:
     with pytest.raises(SystemExit):

@@ -28,6 +28,12 @@ dependencies = [
   "structlog>=26.1.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/Nandan-k-s-27/ingestlane"
+Documentation = "https://github.com/Nandan-k-s-27/ingestlane/tree/main/docs"
+Changelog = "https://github.com/Nandan-k-s-27/ingestlane/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Nandan-k-s-27/ingestlane/issues"
+
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.3.11,<4"]
 s3 = ["s3fs>=2026.9.0"]

@@ -77,6 +77,7 @@ ingestlane connectors                      # installed source types
 | 1 | The source, the destination or the data had a problem. Safe to run again |
 | 2 | The definition or the environment is wrong |
 | 3 | This pipeline is already running |
+| 130, 143 | Stopped by Ctrl+C or SIGTERM. Run again to continue |
 
 From Python: `run_pipeline(load_pipeline("partner_orders.yml"))`. All settings are in
 [docs/configuration.md](docs/configuration.md).
@@ -84,6 +85,12 @@ From Python: `run_pipeline(load_pipeline("partner_orders.yml"))`. All settings a
 **Repeats and `overlap`.** With an overlap, records in that range arrive again on the next run, on purpose. Merge by
 `key` in the warehouse. With `overlap: PT0S` every record arrives exactly once, and late ones are missed. Files can be
 late too: see `min_age` in [docs/configuration.md](docs/configuration.md#object_storage).
+
+## Running it in production
+
+[docs/operations.md](docs/operations.md) covers the container image, scheduling, checkpoints, alerts, timeouts and
+what to do when a run fails. To report a vulnerability, see [SECURITY.md](SECURITY.md). To work on the code, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Architecture
 

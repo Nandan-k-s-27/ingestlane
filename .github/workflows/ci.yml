@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # a vulnerability can be published while nothing here changes
 
 permissions:
   contents: read
@@ -35,6 +37,7 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
         include:
           - { os: windows-latest, python: "3.12" } # file replacement and locks work differently there
+          - { os: macos-latest, python: "3.12" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -76,3 +79,30 @@ jobs:
         working-directory: examples/custom_connector
         env: { UV_LOCKED: "0" }
         run: uv run --with pytest==9.2.0 pytest
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: No known vulnerability in what users install
+        run: |
+          uv export --all-extras --no-dev --no-emit-project -q -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+      - name: No risky pattern in the workflows
+        run: uvx zizmor==1.33.1 .github/
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: docker build -t ingestlane .
+      - name: The image runs as an unprivileged user and finds its connectors
+        run: |
+          test "$(docker run --rm --entrypoint id ingestlane -u)" = 10001
+          docker run --rm ingestlane connectors
+          docker run --rm -v "$PWD/examples:/pipelines:ro" ingestlane validate /pipelines/partner_orders.yml
