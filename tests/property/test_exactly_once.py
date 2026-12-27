@@ -25,8 +25,10 @@ from tests.support import (
     CrashingSource,
     Faults,
     SimulatedCrash,
+    data_files,
     ids,
     pipeline,
+    read_manifests,
     read_rejects,
 )
 
@@ -87,6 +89,17 @@ class Table:
             with self.engine.begin() as connection:
                 connection.execute(self.table.insert(), values)
 
+    def remove(self, count: int) -> None:
+        """Take the oldest rows out of the window, as an update of them would."""
+        with self.engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "UPDATE orders SET updated_at = '2026-06-01 00:00:00.000000' WHERE order_id IN "
+                    "(SELECT order_id FROM orders ORDER BY updated_at, order_id LIMIT :count)"
+                ),
+                {"count": count},
+            )
+
     def run(self, store: CheckpointStore, faults: Faults) -> None:
         os.environ["PROPERTY_DSN"] = self.url
         config = self.pipeline.source
@@ -108,6 +121,16 @@ class Table:
         assert ids(self.root) == Counter(number for number, _, valid in rows if valid)
         rejected = Counter(int(line["record"]["order_id"]) for line in read_rejects(self.root))
         assert rejected == Counter(number for number, _, valid in rows if not valid)
+        self.assert_manifests_match()
+
+    def assert_manifests_match(self) -> None:
+        """A reader that starts from the manifests sees every file of the finished windows, once."""
+        files, manifests = data_files(self.root), read_manifests(self.root)
+        assert Counter(name for body in manifests for name in body["files"]) == Counter(files.keys())
+        for body in manifests:
+            assert body["rows"] == sum(files[name] for name in body["files"])
+            assert body["lower"] <= body["upper"]
+        assert sum(body["rejected"] for body in manifests) == len(read_rejects(self.root))
 
 
 # Few distinct seconds, so many records share a timestamp and ties fall on batch boundaries.
@@ -152,6 +175,58 @@ def test_rows_arriving_between_crashes(
             continue
     table.run(store, Faults())
     table.assert_exactly_once(everything)
+    table.close()
+
+
+@given(rows=row_lists, batch_size=st.integers(1, 5), crash_at=st.integers(3, 30), leaving=st.integers(1, 12))
+def test_rows_that_leave_an_unfinished_window(
+    rows: list[tuple[int, int, bool]], batch_size: int, crash_at: int, leaving: int
+) -> None:
+    """The replay is shorter than the first attempt. Nothing of the first attempt may stay, and the manifest must
+    match the files."""
+    table, store = Table(batch_size), MemoryCheckpoints()
+    table.insert(rows)
+    try:
+        table.run(store, Faults(crash_at))
+    except SimulatedCrash:
+        table.remove(leaving)
+        table.now += timedelta(days=365)  # the moved rows belong to a later window
+    table.run(store, Faults())
+    table.run(store, Faults())
+    delivered = ids(table.root) + Counter(int(x["record"]["order_id"]) for x in read_rejects(table.root))
+    assert set(delivered) == {number for number, _, _ in rows}
+    assert all(count <= 2 for count in delivered.values()), "at most the old and the new version"
+    table.assert_manifests_match()
+    table.close()
+
+
+@given(
+    chunks=st.lists(row_lists, min_size=2, max_size=4),
+    batch_size=st.integers(1, 9),
+    overlap=st.integers(1, 8),
+)
+def test_late_rows_within_the_overlap(
+    chunks: list[list[tuple[int, int, bool]]], batch_size: int, overlap: int
+) -> None:
+    """Rows arrive at, below and above the watermark. Those inside the overlap are found, the others are not."""
+    table, store = Table(batch_size), MemoryCheckpoints()
+    cursor = table.pipeline.cursor.model_copy(update={"overlap": timedelta(seconds=overlap)})
+    table.pipeline = table.pipeline.model_copy(update={"cursor": cursor})
+    expected: set[int] = set()
+    missed: set[int] = set()
+    newest: int | None = None
+    for step, chunk in enumerate(chunks):
+        fresh = [(step * 100 + number, step * 3 + second, True) for number, second, _ in chunk]
+        table.insert(fresh)
+        for number, second, _ in fresh:
+            late = newest is not None and newest - overlap >= 0 and second <= newest - overlap
+            (missed if late else expected).add(number)
+        table.run(store, Faults())
+        seconds = [second for _, second, _ in fresh] + ([] if newest is None else [newest])
+        newest = max(seconds) if seconds else None
+    delivered = ids(table.root)
+    assert set(delivered) == expected
+    assert not missed & set(delivered)
     table.close()
 
 

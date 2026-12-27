@@ -27,7 +27,7 @@ from ingestlane.destinations.object_storage import plain
 from ingestlane.errors import CheckpointError, ConfigError, DestinationError, PipelineLocked
 from ingestlane.model import Bounds, OutputBatch, PipelineState, Problem, Reject, Window, WindowState
 from ingestlane.storage import open_filesystem
-from tests.support import read_rejects, read_rows
+from tests.support import read_manifests, read_rejects, read_rows
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 WINDOW = Window("w1", Bounds(T0, True, T0), T0)
@@ -112,6 +112,16 @@ def test_manifest(tmp_path: Path) -> None:
     assert (body["rows"], body["files"]) == (2, ["ingest_window=w1/part-00000000.parquet"])
 
 
+def test_a_window_that_starts_again_has_no_manifest(root: str) -> None:
+    destination = ObjectStorageDestination(root, COLUMNS)
+    destination.write(batch(0, 1))
+    destination.commit(WindowState(WINDOW, 1, rows=1))
+    destination.rollback(WINDOW, 1)
+    assert len(read_manifests(root)) == 1
+    destination.rollback(WINDOW, 0)
+    assert read_manifests(root) == []
+
+
 def test_rejects_hold_any_value() -> None:
     values = {"a": [b"\x01", UUID(int=0), date(2026, 1, 1)], "b": float("inf"), 3: None}
     assert json.loads(json.dumps(plain(values), allow_nan=False)) == {
@@ -124,6 +134,12 @@ def test_rejects_hold_any_value() -> None:
 def test_unknown_storage() -> None:
     with pytest.raises(ConfigError, match="unsupported storage"):
         open_filesystem("nope://bucket")
+
+
+def test_storage_that_needs_a_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "gcsfs", None)
+    with pytest.raises(ConfigError, match="gs storage needs an extra package"):
+        open_filesystem("gs://bucket")
 
 
 keys = (
@@ -155,7 +171,7 @@ def test_codec_refuses_what_cannot_be_ordered() -> None:
             decode(saved)
 
 
-STATE = PipelineState("f", T0, WindowState(WINDOW, 3, {"page": "x"}, T0, 10, 1))
+STATE = PipelineState("f", T0, WindowState(WINDOW, 3, {"page": "x"}, T0, 10, 1, "s"))
 
 
 @pytest.mark.parametrize(
@@ -173,6 +189,9 @@ def test_state_round_trip(tmp_path: Path, state: PipelineState) -> None:
 
 
 def test_damaged_and_newer_checkpoints(tmp_path: Path) -> None:
+    older = dumps(STATE).replace(', "shape": "s"', "")
+    assert older != dumps(STATE)
+    assert loads(older).window == replace(STATE.window, shape="")  # type: ignore[type-var]
     with pytest.raises(CheckpointError, match="damaged"):
         loads('{"fingerprint": "x"}')
     store = SqliteCheckpoints(tmp_path)

@@ -91,6 +91,14 @@ def test_anything_lossy_is_refused(kind: str, value: object, rule: str) -> None:
     assert error.value.rule == rule
 
 
+@pytest.mark.parametrize("kind", ["decimal", "decimal(38,2)", "decimal(5,2)"])
+def test_long_zeros_after_the_point_are_stored_exactly(kind: str) -> None:
+    field = arrow_schema({"x": ColumnSpec(type=kind)}).field("x")
+    for zeros in range(140):
+        accepted = convert(kind, "1.5" + "0" * zeros)
+        assert pa.array([accepted], type=field.type).to_pylist() == [Decimal("1.5")]
+
+
 scalars = (
     st.none()
     | st.booleans()
@@ -165,6 +173,13 @@ def test_nested_paths_and_optional_values() -> None:
     check = validator(id="integer", at="timestamp", login={"type": "string", "path": "user.login"})
     result = check.check([row(1, user={"login": "a"}), row(2, user=None), row(3)], BOUNDS)
     assert [values[2] for values in result.rows] == ["a", None, None]
+
+
+def test_a_path_may_be_a_name_with_dots() -> None:
+    check = validator(id="integer", at="timestamp", login={"type": "string", "path": "user.login"})
+    result = check.check([row(1, **{"user.login": "a"}), row(2, user={"login": "b"})], BOUNDS)
+    assert [values[2] for values in result.rows] == ["a", "b"]
+    assert check.unexpected == set()
 
 
 def test_schema_drift_is_noticed() -> None:

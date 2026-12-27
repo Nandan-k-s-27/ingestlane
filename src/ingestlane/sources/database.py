@@ -6,13 +6,15 @@ rows are added, and page 10,000 is as fast as page 1.
 
 import time
 from collections.abc import Callable, Iterator, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal
 
 import sqlalchemy as sa
 import structlog
 from pydantic import Field
-from sqlalchemy.exc import DBAPIError, NoSuchTableError, SQLAlchemyError
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.exc import DBAPIError, NoSuchModuleError, NoSuchTableError, SQLAlchemyError
 
 from ingestlane.codec import decode, encode
 from ingestlane.config import Pipeline, SecretRef, SourceConfig
@@ -22,6 +24,12 @@ from ingestlane.model import Batch, Bounds, CursorValue, Position
 from ingestlane.validation import Invalid, to_integer, to_timestamp
 
 log = structlog.get_logger("ingestlane")
+
+_ONE_MICROSECOND = timedelta(microseconds=1)
+_PLAIN_FORMS = frozenset({(26, " "), (26, "T"), (19, " "), (19, "T")})
+"""Length and separator of the SQLite timestamps that sort correctly as they are, if a table has only one form."""
+_DAY = "[0-9]" * 4 + "-" + "[0-9]" * 2 + "-" + "[0-9]" * 2
+_CLOCK = ":".join(["[0-9]" * 2] * 3) + "." + "[0-9]" * 6
 
 
 class DatabaseConfig(SourceConfig):
@@ -55,9 +63,13 @@ class DatabaseSource:
         cursor_type: Literal["timestamp", "integer"] = "timestamp",
         retry: RetryPolicy | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        finished_days_only: bool = False,
     ) -> None:
+        """`finished_days_only` leaves today's rows of a DATE cursor for tomorrow. The cursor cannot tell a row
+        added in the evening from one that was read in the morning, so without an overlap it would be lost."""
         self._config, self._columns = config, tuple(columns)
         self._retry, self._sleep = retry or RetryPolicy(attempts=4), sleep
+        self._finished_days_only = finished_days_only
         self._engine = _connect(config.dsn)
         try:
             self._prepare(cursor, tuple(key), cursor_type)
@@ -73,6 +85,7 @@ class DatabaseSource:
             columns=tuple(pipeline.columns),
             key=pipeline.key,
             cursor_type=pipeline.cursor_type,
+            finished_days_only=not pipeline.cursor.overlap,
         )
 
     def close(self) -> None:
@@ -82,7 +95,9 @@ class DatabaseSource:
         """Read the real table definition, so a wrong name fails here with a list of what exists."""
         schema, _, name = self._config.table.rpartition(".")
         try:
-            table = sa.Table(name, sa.MetaData(), schema=schema or None, autoload_with=self._engine)
+            table = sa.Table(
+                name, sa.MetaData(), schema=schema or None, autoload_with=self._engine, resolve_fks=False
+            )
         except NoSuchTableError:
             raise ConfigError(f"table {self._config.table!r} does not exist or is not visible") from None
         except SQLAlchemyError as exc:
@@ -102,6 +117,8 @@ class DatabaseSource:
         kind = self._cursor.type
         if cursor_type == "timestamp" and not isinstance(kind, sa.DateTime | sa.Date):
             raise ConfigError(f"cursor column {cursor!r} is {kind} in the database, not a date or timestamp")
+        if cursor_type == "integer" and isinstance(kind, sa.String):
+            raise ConfigError(f"cursor column {cursor!r} is {kind} in the database; as text, 10 sorts before 9")
         self._convert: Callable[[object], CursorValue] = to_timestamp if cursor_type == "timestamp" else to_integer
         self._ordered: Any = self._cursor
 
@@ -113,13 +130,25 @@ class DatabaseSource:
         if isinstance(bounds.lower, datetime):
             # One bad row dated 2099 would otherwise move the cursor past everything that follows.
             limit = self._bind(now)
-            query = query.where(self._ordered <= limit)
+            if self._finished_days_only and isinstance(self._cursor.type, sa.Date):
+                log.info("rows_of_today_are_left_for_tomorrow", table=self._config.table, today=str(limit))
+                query = query.where(self._ordered < limit)
+            else:
+                query = query.where(self._ordered <= limit)
             if self._rows(sa.select(sa.literal(1)).where(self._ordered > limit).limit(1)):
                 log.warning("rows_dated_in_the_future_are_deferred", table=self._config.table)
         upper = self._rows(query)[0][0]
         if upper is None:
             return None
-        return Bounds(bounds.lower, bounds.lower_inclusive, self._canonical(upper))
+        return Bounds(bounds.lower, bounds.lower_inclusive, self._include_fractions(self._canonical(upper)))
+
+    def _include_fractions(self, newest: CursorValue) -> CursorValue:
+        """A database may keep more than microseconds. The newest row is then just above the value Python sees."""
+        if not isinstance(newest, datetime) or isinstance(self._cursor.type, sa.Date):
+            return newest
+        above = newest + _ONE_MICROSECOND
+        between = sa.and_(self._ordered > self._bind(newest), self._ordered < self._bind(above))
+        return above if self._rows(sa.select(sa.literal(1)).where(between).limit(1)) else newest
 
     def read(self, bounds: Bounds, position: Position | None) -> Iterator[Batch]:
         self._choose_order_expression()
@@ -128,27 +157,29 @@ class DatabaseSource:
         order = [self._ordered, *(self._table.c[name] for name in self._key)]
         names = tuple(dict.fromkeys((*self._columns, self._cursor.name, *self._key)))
         base = (
-            sa.select(*(self._table.c[name] for name in names))
+            sa.select(*(self._selected(self._table.c[name]) for name in names))
             .where(self._ordered <= self._bind(bounds.upper))
             .order_by(*order)
-            .limit(self._config.batch_size + 1)  # one extra row shows whether the key is unique at the boundary
         )
         at = [names.index(name) for name in (self._cursor.name, *self._key)]
         width = len(self._columns)
         last = None if position is None else tuple(decode(part) for part in position["after"])
+        tied = True  # after a restart nobody knows whether the next row shares the cursor value
         while True:
-            rows = self._rows(base.where(self._from(bounds) if last is None else _after(order, last)))
+            rows = self._page(base, order, bounds, last, tied)
             page = rows[: self._config.batch_size]
             if not page:
                 return
-            if last is not None and tuple(page[0][i] for i in at) == last:
+            if last is not None and any(self._place(row, at) == last for row in page):
                 raise SourceError(
                     f"{self._cursor.name} or the key is more precise in the database than in Python, "
                     "so paging cannot move past a row"
                 )
-            last = tuple(page[-1][i] for i in at)
+            last = self._place(page[-1], at)
             more = len(rows) > len(page)
-            if more and tuple(rows[-1][i] for i in at) == last:
+            extra = self._place(rows[-1], at)
+            tied = more and extra[0] == last[0]
+            if tied and self._same_place(order, last, extra):
                 raise SourceError(
                     f"two rows share the same {self._cursor.name} and key ({', '.join(self._key)}). "
                     "Paging would lose one of them; set key to columns that are unique"
@@ -160,6 +191,43 @@ class DatabaseSource:
             yield Batch([dict(zip(self._columns, row[:width], strict=True)) for row in page], {"after": after})
             if not more:
                 return
+
+    def _place(self, row: sa.Row[Any], at: Sequence[int]) -> tuple[Any, ...]:
+        """Cursor and key of a row. In SQLite one moment may be stored with and without a Z, and Python would
+        call those two different."""
+        cursor, *key = (row[i] for i in at)
+        return (self._bind(cursor) if isinstance(cursor, datetime) and cursor.tzinfo else cursor, *key)
+
+    def _page(
+        self, base: sa.Select[Any], order: Sequence[Any], bounds: Bounds, last: tuple[Any, ...] | None, tied: bool
+    ) -> list[sa.Row[Any]]:
+        """The next page and one row more, which shows whether the key is unique at the boundary.
+
+        (a, b) > (x, y) is asked in steps, first `a = x AND b > y`, then `a > x`. Each step can start at the right
+        place in an index. One condition with OR reads every row that shares x again for each page.
+        """
+        want = self._config.batch_size + 1
+        if last is None:
+            return list(self._rows(base.where(self._from(bounds)).limit(want)))
+        rows: list[sa.Row[Any]] = []
+        for depth in range(len(order) - 1 if tied else 0, -1, -1):
+            same = [column == value for column, value in zip(order[:depth], last[:depth], strict=True)]
+            rows += self._rows(base.where(*same, order[depth] > last[depth]).limit(want - len(rows)))
+            if len(rows) == want:
+                break
+        return rows
+
+    def _same_place(self, order: Sequence[Any], last: tuple[Any, ...], extra: tuple[Any, ...]) -> bool:
+        """Ask the database, because a column that ignores case has 'a' = 'A'."""
+        if last == extra:
+            return True
+        both = [column == value for row in (last, extra) for column, value in zip(order, row, strict=True)]
+        return bool(self._rows(sa.select(sa.literal(1)).select_from(self._table).where(*both).limit(1)))
+
+    def _selected(self, column: sa.Column[Any]) -> sa.ColumnElement[Any]:
+        if self._engine.dialect.name == "sqlite" and isinstance(column.type, sa.Numeric):
+            return sa.type_coerce(column, _SqliteNumeric(column.type)).label(column.name)
+        return column
 
     def _check_nulls(self) -> None:
         """NULL is neither smaller nor larger than anything, so keyset paging would skip these rows silently."""
@@ -177,19 +245,38 @@ class DatabaseSource:
     def _choose_order_expression(self) -> None:
         """SQLite compares timestamps as text, and '12:00:00' sorts before '12:00:00.000000'.
 
-        SQLAlchemy writes the long form, CURRENT_TIMESTAMP writes the short one. Pad them, but only if a short
-        one exists, because the padded expression cannot use an index.
+        SQLAlchemy writes the long form, CURRENT_TIMESTAMP a short one, and other programs write a T or a Z. If a
+        table has one form that sorts correctly, compare in that form, so that an index helps. Otherwise bring
+        every value into the long form.
         """
         if self._engine.dialect.name != "sqlite" or not isinstance(self._cursor.type, sa.DateTime):
             return
-        text = sa.type_coerce(self._cursor, sa.String)
-        short = sa.select(sa.literal(1)).where(self._cursor.is_not(None), sa.func.length(text) != 26).limit(1)
-        if self._rows(short):
-            padded = sa.case(
-                (sa.func.length(text) == 19, text.concat(".000000")),
-                else_=sa.func.substr(text.concat("000000"), 1, 26),
+        text, func = sa.type_coerce(self._cursor, sa.String), sa.func
+        form: sa.Select[Any] = sa.select(func.length(text), func.substr(text, 11, 1))
+        form = form.where(self._cursor.is_not(None))
+        forms = [tuple(row) for row in self._rows(form.distinct().limit(2))]
+        if not forms or forms == [(26, " ")]:
+            self._ordered = self._cursor
+            return
+        if len(forms) == 1 and forms[0] in _PLAIN_FORMS:
+            length, separator = forms[0]
+            storage = f"%(year)04d-%(month)02d-%(day)02d{separator}%(hour)02d:%(minute)02d:%(second)02d"
+            storage += ".%(microsecond)06d" if length == 26 else ""
+            self._ordered = sa.type_coerce(self._cursor, sqlite.DATETIME(storage_format=storage))  # type: ignore[no-untyped-call]
+            return
+        clean = func.replace(func.replace(func.replace(text, "T", " "), "Z", ""), "+00:00", "")
+        padded = sa.case(
+            (func.length(clean) == 10, clean.concat(" 00:00:00.000000")),
+            (func.length(clean) == 19, clean.concat(".000000")),
+            else_=func.substr(clean.concat("000000"), 1, 26),
+        )
+        strange = sa.and_(self._cursor.is_not(None), sa.not_(padded.op("GLOB")(f"{_DAY} {_CLOCK}")))
+        if self._rows(sa.select(sa.literal(1)).where(strange).limit(1)):
+            raise SourceError(
+                f"reading {self._config.table!r} failed: {self._cursor.name!r} holds text that is not a UTC "
+                "timestamp such as 2026-01-01 00:00:00, so rows cannot be ordered"
             )
-            self._ordered = sa.type_coerce(padded, self._cursor.type)
+        self._ordered = sa.type_coerce(padded, self._cursor.type)
 
     def _from(self, bounds: Bounds) -> sa.ColumnElement[bool]:
         lower = self._bind(bounds.lower)
@@ -224,24 +311,46 @@ class DatabaseSource:
                     raise SourceError(f"reading {self._config.table!r} failed: {_reason(exc)}") from exc
                 log.warning("database_connection_lost_retrying", table=self._config.table)
                 self._sleep(self._retry.delay(attempt))
-            except (SQLAlchemyError, ValueError) as exc:  # ValueError: a value the driver cannot parse
+            except ValueError as exc:  # its text may hold the value
+                raise SourceError(
+                    f"reading {self._config.table!r} failed: {type(exc).__name__}: the driver cannot read a value"
+                ) from exc
+            except SQLAlchemyError as exc:
                 raise SourceError(f"reading {self._config.table!r} failed: {_reason(exc)}") from exc
         raise AssertionError("unreachable: attempts is at least 1")
 
 
-def _after(order: Sequence[Any], last: Sequence[Any]) -> sa.ColumnElement[bool]:
-    """(a, b) > (x, y) written out, because not every database supports comparing rows."""
-    options = [
-        sa.and_(*(column == value for column, value in zip(order[:i], last[:i], strict=True)), order[i] > last[i])
-        for i in range(len(order))
-    ]
-    return sa.and_(order[0] >= last[0], sa.or_(*options))  # the first part lets the database use an index
+class _SqliteNumeric(sa.types.TypeDecorator[Any]):
+    """SQLite returns an int or a float. SQLAlchemy makes both a float, which changes integers above 2**53."""
+
+    impl = sa.Numeric
+    cache_ok = True
+
+    def __init__(self, original: sa.Numeric[Any]) -> None:
+        super().__init__(asdecimal=False)
+        self.places = 10 if original.scale is None else original.scale  # what SQLAlchemy uses
+
+    def process_result_value(self, value: Any, dialect: sa.Dialect) -> Any:  # noqa: ARG002 - the base class names it
+        match value:
+            case int():
+                return Decimal(f"{value}.{'0' * self.places}")
+            case float():
+                return Decimal(f"{value:.{self.places}f}")
+            case _:
+                return value
 
 
 def _connect(dsn: SecretRef) -> sa.Engine:
     try:
+        url = sa.make_url(dsn.resolve().get_secret_value())
+        if "@" in (url.host or ""):  # part of the password; the driver would print it as an unknown host
+            raise ConfigError(f"the password in {dsn.env} contains a special character; write @ as %40")
         # hide_parameters keeps row values out of error messages.
-        return sa.create_engine(dsn.resolve().get_secret_value(), pool_pre_ping=True, hide_parameters=True)
+        return sa.create_engine(url, pool_pre_ping=True, hide_parameters=True)
+    except NoSuchModuleError:
+        raise ConfigError(
+            f"SQLAlchemy does not know the database type in {dsn.env}; correct it, or install the package for it"
+        ) from None
     except ModuleNotFoundError as exc:
         raise ConfigError(f"the database driver {exc.name!r} is not installed") from exc
     except (SQLAlchemyError, ValueError):

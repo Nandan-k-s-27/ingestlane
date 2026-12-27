@@ -66,6 +66,8 @@ class WindowState:
     high: CursorValue | None = None
     rows: int = 0
     rejected: int = 0
+    shape: str = ""
+    """What the files of this window look like and where they are. Empty in a checkpoint of an older version."""
 
 
 @dataclass(frozen=True, slots=True)

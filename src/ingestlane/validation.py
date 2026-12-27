@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
@@ -88,9 +88,19 @@ def decimal_converter(precision: int, scale: int) -> Callable[[object], Decimal]
         places = -int(exponent)
         if places > scale and places - (len(digits) - len(bytes(digits).rstrip(b"\0"))) > scale:  # 1.500 is 1.5
             raise Invalid("decimal_scale", f"has more than {scale} decimal places; rounding would change it")
+        if places > scale:  # only zeros are cut; Arrow stores some numbers with more than 38 digits wrongly
+            return number.quantize(Decimal(1).scaleb(-scale), context=Context(prec=38))
         return number
 
     return to_decimal
+
+
+def parse_number(text: str) -> Decimal | str:
+    """For `json.loads(parse_float=...)`. A number too large for Decimal stays text: only its record fails."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return text
 
 
 def to_boolean(value: object) -> bool:
@@ -150,12 +160,17 @@ def converter_for(spec: ColumnSpec) -> Callable[[object], Any]:
 
 
 def lookup(record: object, path: Sequence[str]) -> object:
-    """Follow a path through nested objects. Returns the `_MISSING` marker if any step is absent."""
+    """Follow a path through nested objects. Returns the `_MISSING` marker if any step is absent.
+
+    A name may contain the dot itself, such as `@odata.nextLink`, so the whole path is tried as one name too.
+    """
+    found = record
     for part in path:
-        if not isinstance(record, Mapping) or part not in record:
-            return _MISSING
-        record = record[part]
-    return record
+        if not isinstance(found, Mapping) or part not in found:
+            whole = ".".join(path)
+            return record[whole] if isinstance(record, Mapping) and whole in record else _MISSING
+        found = found[part]
+    return found
 
 
 def is_missing(value: object) -> bool:
@@ -190,7 +205,7 @@ class Validator:
             for name, spec in columns.items()
         ]
         self._cursor = next((column for column in self._columns if column[0] == cursor_field), None)
-        self._known = {path[0] for _, path, _, _ in self._columns}
+        self._known = {name for _, path, _, _ in self._columns for name in (path[0], ".".join(path))}
         self.unexpected: set[str] = set()
         """Fields the source sent that no column asks for."""
         self.never_seen = {name for name, _, _, _ in self._columns}

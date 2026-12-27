@@ -4,7 +4,7 @@ import io
 import json
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -65,12 +65,48 @@ def read_rejects(root: Path | str) -> list[dict[str, Any]]:
     return [json.loads(line) for data in _files(root, "_rejects/*/*.jsonl") for line in data.splitlines()]
 
 
+def read_manifests(root: Path | str) -> list[dict[str, Any]]:
+    return [json.loads(data) for data in _files(root, "_manifests/*.json")]
+
+
+def data_files(root: Path | str) -> dict[str, int]:
+    """Every data file, as a manifest names it, with its number of rows."""
+    filesystem, path = fsspec.core.url_to_fs(str(root))
+    filesystem.invalidate_cache()
+    found = filesystem.glob(f"{path}/ingest_window=*/*.parquet")
+    return {
+        "/".join(name.split("/")[-2:]): pq.ParquetFile(io.BytesIO(filesystem.cat_file(name))).metadata.num_rows
+        for name in found
+    }
+
+
 def ids(root: Path | str, column: str = "order_id") -> Counter[Any]:
     return Counter(row[column] for row in read_rows(root))
 
 
 class SimulatedCrash(BaseException):
     """Not an Exception, so no handler in the library can swallow it. Neither can one catch `kill -9`."""
+
+
+@contextmanager
+def crash_after_saves(store: CheckpointStore, count: int) -> Iterator[None]:
+    """The process dies right after the given number of checkpoints is saved."""
+    save, saved = store.save, []
+
+    def counting(pipeline: str, state: PipelineState) -> None:
+        save(pipeline, state)
+        saved.append(state)
+        if len(saved) == count:
+            raise SimulatedCrash
+
+    store.save = counting  # type: ignore[method-assign]
+    try:
+        yield
+    except SimulatedCrash:
+        pass
+    finally:
+        store.save = save  # type: ignore[method-assign]
+    assert len(saved) == count, "the run ended before the crash"
 
 
 class Faults:

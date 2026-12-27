@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -228,3 +229,24 @@ def test_other_pagination_styles() -> None:
     assert next_page("none", "", response([]), []) == (None, True)
     with pytest.raises(SourceError, match="expected text"):
         next_page("cursor", "next", response(), {"next": {"a": 1}})
+
+
+def test_the_number_zero_ends_paging() -> None:
+    assert next_page("cursor", "next", status(200), {"next": 0}) == (None, True)
+    assert next_page("cursor", "next", status(200), {"next": "0"}) == ("0", True)
+
+
+def test_httpx2_does_not_log_our_queries(caplog: pytest.LogCaptureFixture) -> None:
+    """A program that logs at INFO would otherwise store every secret parameter."""
+    with caplog.at_level("INFO", logger="httpx2"):
+        Script(status(200)).get(f"{BASE}/orders?api_key=hunter2")
+        with httpx2.Client(transport=httpx2.MockTransport(lambda _: status(200))) as own:
+            own.get(f"{BASE}/mine?a=1")
+    assert "hunter2" not in caplog.text
+    assert f"GET {BASE}/orders " in caplog.text
+    assert f"GET {BASE}/mine?a=1 " in caplog.text, "requests of the host program are not touched"
+
+
+def test_a_number_beyond_decimal_stays_text() -> None:
+    response = httpx2.Response(200, content=b'{"a": 1e99999999999999999999, "b": 0.10}')
+    assert parse_json(response) == {"a": "1e99999999999999999999", "b": Decimal("0.10")}

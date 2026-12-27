@@ -1,13 +1,14 @@
 """GET with retries that respect the server, a rate limit, and a token that never leaves its own host."""
 
 import json
+import logging
 import random
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from importlib.metadata import version
 from typing import Any
@@ -18,12 +19,24 @@ from pydantic import SecretStr
 
 from ingestlane.errors import ConfigError, SourceError
 from ingestlane.http.limiter import TokenBucket
+from ingestlane.validation import parse_number
 
 RETRYABLE = frozenset({408, 429, 500, 502, 503, 504})
 _SECONDS = re.compile(r"\d{1,9}", re.ASCII)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 log = structlog.get_logger("ingestlane")
+
+_requesting: ContextVar[bool] = ContextVar("ingestlane_requesting", default=False)
+
+
+def _hide_query(record: logging.LogRecord) -> bool:
+    """httpx2 logs every full URL. Cut the query of our own requests, and leave those of the host program alone."""
+    if _requesting.get() and isinstance(record.args, tuple):
+        record.args = tuple(
+            str(arg.copy_with(query=None)) if isinstance(arg, httpx2.URL) else arg for arg in record.args
+        )
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +81,7 @@ class ApiClient:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        logging.getLogger("httpx2").addFilter(_hide_query)  # adding it again changes nothing
         self._base = httpx2.URL(base_url)
         self._auth: dict[str, str] = {}
         if token is not None:
@@ -91,7 +105,7 @@ class ApiClient:
     def get(self, url: httpx2.URL, params: Mapping[str, str] | None = None) -> httpx2.Response:
         if url.scheme not in _DEFAULT_PORTS:
             raise SourceError(f"refusing to follow a {url.scheme or 'relative'} address")
-        headers = self._auth if _origin(url) == _origin(self._base) else {}
+        headers = self._auth if origin(url) == origin(self._base) else {}
         if self._auth and not headers:
             log.warning("token_withheld_from_other_host", host=url.host)
         where = f"{url.host}{url.path}"  # the query string may hold data or secrets, so it stays out of messages
@@ -99,6 +113,7 @@ class ApiClient:
             last_try = attempt == self._retry.attempts - 1
             if self._limiter is not None:
                 self._limiter.acquire()  # retries count against the limit as well
+            ours = _requesting.set(True)
             try:
                 response = self._http.get(url, params=params, headers=headers)
             except (httpx2.UnsupportedProtocol, httpx2.LocalProtocolError) as exc:
@@ -110,6 +125,8 @@ class ApiClient:
                     ) from exc
                 self._wait(self._retry.delay(attempt), where, type(exc).__name__)
                 continue
+            finally:
+                _requesting.reset(ours)
             if response.is_success:
                 return response
             status = response.status_code
@@ -138,14 +155,14 @@ class ApiStatusError(SourceError):
         self.status = status
 
 
-def _origin(url: httpx2.URL) -> tuple[str, str, int | None]:
+def origin(url: httpx2.URL) -> tuple[str, str, int | None]:
     return url.scheme, url.host.lower(), url.port or _DEFAULT_PORTS.get(url.scheme)
 
 
 def parse_json(response: httpx2.Response) -> Any:
     """Numbers with a decimal point become Decimal. A float would change 0.1 before validation even starts."""
     try:
-        return json.loads(response.content, parse_float=Decimal)
+        return json.loads(response.content, parse_float=parse_number)
     except (ValueError, RecursionError) as exc:
         kind = response.headers.get("Content-Type", "no content type")
         raise SourceError(f"{response.url.host}{response.url.path} did not return valid JSON ({kind})") from exc

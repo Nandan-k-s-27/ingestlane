@@ -45,6 +45,8 @@ def _run(args: argparse.Namespace) -> int:
     pipeline = load_pipeline(args.file)
     # A different working directory means different checkpoints, so always say which ones are used.
     structlog.get_logger("ingestlane").info("checkpoints", folder=str(args.state_dir.resolve()))
+    for warning in pipeline.warnings():
+        structlog.get_logger("ingestlane").warning("check_the_definition", message=warning)
     summary = run_pipeline(pipeline, checkpoints=SqliteCheckpoints(args.state_dir))
     _out(json.dumps(summary.as_dict()))
     return OK

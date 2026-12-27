@@ -30,8 +30,8 @@ Delivered twice: 11, all within the last 0:10:00. That is `overlap` at work.
 Correct.
 ```
 
-To try it by hand, start `uv run python examples/demo_api/server.py --flaky`, set `PARTNER_API_TOKEN=demo-token`, and
-use the commands below.
+To try it by hand, start `uv run python examples/demo_api/server.py --flaky` in one terminal. In another one, set the
+variable `PARTNER_API_TOKEN` to `demo-token` and run `uv run ingestlane run examples/partner_orders.yml`.
 
 ## What you write
 
@@ -82,7 +82,8 @@ From Python: `run_pipeline(load_pipeline("partner_orders.yml"))`. All settings a
 [docs/configuration.md](docs/configuration.md).
 
 **Repeats and `overlap`.** With an overlap, records in that range arrive again on the next run, on purpose. Merge by
-`key` in the warehouse. With `overlap: PT0S` every record arrives exactly once, and late ones are missed.
+`key` in the warehouse. With `overlap: PT0S` every record arrives exactly once, and late ones are missed. Files can be
+late too: see `min_age` in [docs/configuration.md](docs/configuration.md#object_storage).
 
 ## Architecture
 
@@ -120,12 +121,15 @@ batch. [docs/design.md](docs/design.md) explains why each part is needed and lis
 | A saved page cursor has expired | Reads that window again without repeating anything |
 | The API returns the same page forever | Stops |
 | "Next page" points to another host | Follows it without the token |
-| The schema changes and most records fail | Stops, and the checkpoint stays |
+| The schema changes and most records fail | Stops, and the checkpoint stays before the bad batch |
+| The path to the next page is misspelled | Stops, instead of reading only the first page |
+| The columns or the destination change after a crash | Reads the unfinished window again, so one window never mixes two definitions |
 | A record is broken | Goes to the rejects file with the column and the rule |
 | `0.1`, `1e999999999`, `NaN`, half an emoji | Kept exactly or rejected; never rounded, never a crash |
 | Two runs start at once | The second one exits with code 3 |
 | The definition now points to another table | Refuses to continue from the old checkpoint |
-| A file is still being written, or replaced during the run | Leaves it for the next run |
+| A file is younger than `min_age` (2 seconds), or replaced during the run | Leaves it for the next run |
+| A Parquet file has none of the columns | Stops, instead of taking it for an empty file |
 | A key appears twice in the YAML | An error with the line number |
 
 ## What was measured
@@ -138,7 +142,7 @@ time is pessimistic; processor time and memory are the useful numbers.
 | Database to Parquet, 250,000 rows | 11.0 s, 9.5 s of processor time |
 | Database to Parquet, 1,000,000 rows | 94.1 s, 42.4 s of processor time |
 | Peak memory, 250,000 and 1,000,000 rows | 163 MB and 163 MB |
-| Coverage | 97% overall; runner 97%, connectors 94%, destination 95%, checkpoints 98% |
+| Coverage | 97% overall; runner 97%, connectors 94%, destination 95%, checkpoints 97% |
 | YAML for the [demo REST source](examples/partner_orders.yml) | 24 lines |
 
 Memory does not grow with the number of rows. 10 million rows were not measured. Measure on your machine with

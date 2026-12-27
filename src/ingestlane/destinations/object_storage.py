@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 from ingestlane.config import RESERVED_PREFIX, WINDOW_FOLDER, ColumnSpec
 from ingestlane.errors import DestinationError
 from ingestlane.model import Malformed, OutputBatch, Reject, Window, WindowState
-from ingestlane.storage import TEMP_PREFIX, list_names, open_filesystem, write_atomic
+from ingestlane.storage import TEMP_PREFIX, is_storage_error, list_names, open_filesystem, write_atomic
 
 _PART = re.compile(r"part-(\d+)\.(?:parquet|jsonl)")
 _SIMPLE_TYPES = {
@@ -57,7 +57,9 @@ class ObjectStorageDestination:
         return f"{self._root}/_rejects/{WINDOW_FOLDER}={window.id}"
 
     def rollback(self, window: Window, sequence: int) -> None:
-        with _reported("clean up after an interrupted run"):
+        with _reported("look for unfinished files in the destination"):
+            if sequence == 0:  # the window starts again, so a list of its files would be wrong
+                self._put(f"{self._root}/_manifests/{window.id}.json", None)
             for folder in (self._data(window), self._rejects(window)):
                 for name in list_names(self._filesystem, folder):
                     part = _PART.fullmatch(name)
@@ -158,9 +160,7 @@ def _reported(action: str) -> Iterator[None]:
     """Storage failures become a DestinationError. Programming errors pass through untouched."""
     try:
         yield
-    except (OSError, pa.ArrowIOError) as exc:
-        raise DestinationError(f"could not {action}: {exc}") from exc
     except Exception as exc:
-        if type(exc).__module__.startswith(("botocore", "aiobotocore")):
+        if is_storage_error(exc):
             raise DestinationError(f"could not {action}: {exc}") from exc
         raise

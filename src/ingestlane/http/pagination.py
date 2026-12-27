@@ -24,7 +24,8 @@ def next_page(style: Style, path: str, response: httpx2.Response, body: Any) -> 
     value = lookup(body, path.split("."))
     if is_missing(value):
         return None, False
-    if value is None or value is False or value == "":
+    # The number 0 means "no more pages" in some APIs. The text "0" may be a real cursor.
+    if value is None or value is False or value == "" or (isinstance(value, int) and value == 0):
         return None, True
     if isinstance(value, bool) or not isinstance(value, str | int):
         raise SourceError(f"next_cursor_path {path!r} points at {type(value).__name__}, expected text")

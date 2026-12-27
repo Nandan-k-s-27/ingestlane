@@ -16,6 +16,9 @@ class JsonFeedConfig(SourceConfig):
     batch_size: int = 100
 ```
 
+Without `identity` every setting counts, so changing `batch_size` would make the checkpoint unusable. List the settings
+that decide *which* data is read.
+
 A misspelled setting is an error without any work from you. For a secret use the type `SecretRef`.
 
 ## 2. The class
@@ -42,7 +45,8 @@ class JsonFeedSource:
 - Raise `SourceError` for problems a user can fix. Let bugs crash.
 
 If the cursor is not a field of the record, set `cursor_in_records = False` on the settings and pass `high` to each
-`Batch`. The object storage connector does this with the file's modification time.
+`Batch`. The object storage connector does this with the file's modification time. `high` must not lie after
+`bounds.upper`; the run stops if it does.
 
 ## 3. Register it
 
@@ -67,3 +71,6 @@ class TestJsonFeed(SourceContract):
 
 This gives you the tests the built-in connectors pass: every record once, the same boundaries on every read, and a
 correct continuation after each batch.
+
+Set `move_first` and `add_newer` on the `SourceCase` as well. They change the data while a window is half read, which
+is what finds a connector that pages by index. Without them those two tests are skipped.

@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 import fsspec
+import pyarrow as pa
 from fsspec.implementations.local import LocalFileSystem
 
 from ingestlane.errors import ConfigError
@@ -22,6 +23,13 @@ def open_filesystem(url: str) -> tuple[Any, str]:
     except ValueError as exc:
         raise ConfigError(f"unsupported storage URL: {exc}") from exc
     return filesystem, path.rstrip("/")
+
+
+def is_storage_error(exc: Exception) -> bool:
+    """True if the storage failed, False for a bug. Some botocore errors, such as missing keys, are no OSError."""
+    return isinstance(exc, OSError | pa.ArrowIOError) or type(exc).__module__.startswith(
+        ("botocore", "aiobotocore")
+    )
 
 
 def write_atomic(filesystem: Any, path: str, data: bytes) -> None:

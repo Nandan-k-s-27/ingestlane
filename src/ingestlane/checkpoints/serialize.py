@@ -35,6 +35,7 @@ def dumps(state: PipelineState) -> str:
             "high": _encode(progress.high),
             "rows": progress.rows,
             "rejected": progress.rejected,
+            "shape": progress.shape,
         }
     return json.dumps(body, sort_keys=True)
 
@@ -52,6 +53,7 @@ def loads(text: str) -> PipelineState:
                 high=_decode(raw["high"]),
                 rows=raw["rows"],
                 rejected=raw["rejected"],
+                shape=raw.get("shape", ""),
             )
         return PipelineState(body["fingerprint"], _decode(body["watermark"]), window)
     except (ValueError, KeyError, TypeError) as exc:
