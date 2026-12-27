@@ -121,7 +121,7 @@ batch. [docs/design.md](docs/design.md) explains why each part is needed and lis
 | A saved page cursor has expired | Reads that window again without repeating anything |
 | The API returns the same page forever | Stops |
 | "Next page" points to another host | Follows it without the token |
-| The schema changes and most records fail | Stops, and the checkpoint stays before the bad batch |
+| The schema changes and most records fail | Stops, and the checkpoint never moves past the bad records |
 | The path to the next page is misspelled | Stops, instead of reading only the first page |
 | The columns or the destination change after a crash | Reads the unfinished window again, so one window never mixes two definitions |
 | A record is broken | Goes to the rejects file with the column and the rule |
@@ -142,7 +142,7 @@ time is pessimistic; processor time and memory are the useful numbers.
 | Database to Parquet, 250,000 rows | 11.0 s, 9.5 s of processor time |
 | Database to Parquet, 1,000,000 rows | 94.1 s, 42.4 s of processor time |
 | Peak memory, 250,000 and 1,000,000 rows | 163 MB and 163 MB |
-| Coverage | 97% overall; runner 97%, connectors 94%, destination 95%, checkpoints 97% |
+| Coverage | 98% overall; runner 98%, connectors 97%, destination 98%, checkpoints 97% |
 | YAML for the [demo REST source](examples/partner_orders.yml) | 24 lines |
 
 Memory does not grow with the number of rows. 10 million rows were not measured. Measure on your machine with
