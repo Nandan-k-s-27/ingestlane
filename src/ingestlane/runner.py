@@ -211,7 +211,16 @@ class Runner:
                 checked = self._validator.check(batch.records, progress.window.bounds)
                 output = OutputBatch(progress.window, progress.sequence, checked.rows, checked.rejects)
                 self._destination.write(output)
-                self._enforce_reject_limit(output, progress)
+                try:
+                    self._enforce_reject_limit(output, progress)
+                except RejectThresholdExceeded:
+                    alone = self._too_many(len(output.rejects), len(output.rejects) + len(output.rows))
+                    if progress.rejected and not alone:
+                        # Earlier batches of this window were part of the problem. Read them again as well, or a
+                        # repaired source would be stopped by what they left behind.
+                        again = WindowState(progress.window, shape=self._shape)
+                        self._checkpoints.save(self._name, replace(state, window=again))
+                    raise
 
                 progress = replace(
                     progress,
@@ -254,7 +263,8 @@ class Runner:
             raise RejectThresholdExceeded(
                 f"{rejected} of {total} records in {where} {output.batch_id} are invalid "
                 f"({', '.join(rules[:5])}). "
-                "The checkpoint has not moved past it; see the rejects file, fix the definition and run again"
+                "See the rejects file, fix the definition or the source, and run again: these records are read "
+                "again. If they are expected, change rejects.max_fraction or rejects.min_records"
             )
 
     def _too_many(self, rejected: int, total: int) -> bool:

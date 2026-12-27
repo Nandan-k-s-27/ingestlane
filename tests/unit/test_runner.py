@@ -283,3 +283,62 @@ def test_an_empty_store_of_your_own_is_used(tmp_path: Path, monkeypatch: pytest.
     run_pipeline(lab.pipeline, source=lab.source, checkpoints=store, now=lab.now)
     assert len(store) == 1
     assert not (tmp_path / ".ingestlane").exists()
+
+
+def test_a_repaired_source_is_not_stopped_by_what_was_rejected_before(tmp_path: Path) -> None:
+    """The first 18 rejects are in the checkpoint when the run stops at 20 of 20."""
+    lab = Lab(tmp_path, [order(n, n, amount="?") for n in range(100)])
+    with pytest.raises(RejectThresholdExceeded, match=r"20 of 20 .*rejects.max_fraction"):
+        lab.run()
+    for n, record in enumerate(lab.source.records):
+        record["amount"] = "?" if n % 20 == 19 else 1
+    summary = lab.run()
+    assert (summary.rows, summary.rejected) == (95, 5)
+    assert len(ids(tmp_path)) == 95
+    assert len(read_rejects(tmp_path)) == 5
+
+
+def test_a_bad_batch_alone_does_not_throw_away_the_good_ones(tmp_path: Path) -> None:
+    """Record 3 is invalid as well, but it is not why the run stops."""
+    records = [order(n, n, amount="?" if n == 3 or n >= 200 else 1) for n in range(250)]
+    lab, starts = Lab(tmp_path, []), list[int]()
+
+    def read(_: Bounds, position: Position | None) -> Iterator[Batch]:
+        starts.append(position["at"] if position else 0)
+        for at in range(starts[-1], len(records), 50):
+            yield Batch(records[at : at + 50], {"at": at + 50})
+
+    lab.source.read = read  # type: ignore[method-assign]
+    for _ in range(2):
+        with pytest.raises(RejectThresholdExceeded, match="50 of 50 records in batch"):
+            lab.run()
+    for record in records[200:]:
+        record["amount"] = 1
+    lab.run()
+    assert starts == [0, 200, 200, 0], "the last 0 is the next window"
+    assert len(ids(tmp_path)) == 249
+
+
+def test_an_integer_cursor_does_not_repeat_the_newest_record(tmp_path: Path) -> None:
+    numbers = {"columns": {"order_id": "integer"}, "cursor": {"field": "order_id", "initial": 0}}
+    lab = Lab(tmp_path, [{"order_id": n} for n in range(5)], **numbers)
+    lab.source.plan = lambda bounds, now: bounds  # type: ignore[method-assign]
+    assert lab.run().rows == 5
+    assert lab.run().rows == 0
+
+
+def test_the_source_is_closed_when_a_run_stops(tmp_path: Path) -> None:
+    """A generator may hold an open file."""
+    lab, closed = Lab(tmp_path, [], rejects={"min_records": 1}), []
+
+    def read(*_: Any) -> Iterator[Batch]:
+        try:
+            yield Batch([order(1, 1, amount="?")], {})
+        finally:
+            closed.append(True)
+
+    batches = read()
+    lab.source.read = lambda *_: batches  # type: ignore[method-assign]
+    with pytest.raises(RejectThresholdExceeded):
+        lab.run()
+    assert closed == [True]

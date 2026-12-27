@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -140,28 +141,78 @@ def test_rest_keeps_the_slash_at_the_end(base: str, path: str, expected: str) ->
 
 
 @pytest.mark.parametrize("style", ["next_url", "link_header"])
-@pytest.mark.parametrize("echo", ["&api_key=old", ""])
+@pytest.mark.parametrize("echo", ["api_key", "Api_Key", "api%5Fkey", None])
 def test_rest_a_secret_parameter_is_sent_but_never_saved(
-    monkeypatch: pytest.MonkeyPatch, style: str, echo: str
+    monkeypatch: pytest.MonkeyPatch, style: str, echo: str | None
 ) -> None:
     seen: list[httpx2.URL] = []
+    odd = "b=1&a=x%20y+z%2B&b=%FF%FE&flag&sig=their-own"
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.url)
         page = int(request.url.params.get("page", "1"))
         host = "https://cdn.example.com" if page == 2 else "https://api.example.com"
-        link = f"{host}/v1/orders?page={page + 1}&q=a%20b{echo}" if page < 3 else None
+        sent = request.url.params.get("api_key")
+        repeated = f"{echo}={sent}&" if echo and sent else ""
+        link = f"{host}/v1/orders?{repeated}page={page + 1}&{odd}" if page < 3 else None
         headers = {"Link": f'<{link}>; rel="next"'} if link else {}
         return httpx2.Response(200, json={"data": [{"page": page}], "next_cursor": link}, headers=headers)
 
-    options: dict[str, Any] = {"pagination": style, "params": {"api_key": {"env": "KEY"}}}
+    options: dict[str, Any] = {"pagination": style, "params": {"api_key": {"env": "KEY"}, "sig": {"env": "KEY"}}}
     monkeypatch.setenv("KEY", "old")
     first = next(rest(answer, **options).read(ALL, None))
     assert "old" not in json.dumps(first.position)
     monkeypatch.setenv("KEY", "rotated")
     assert records(list(rest(answer, **options).read(ALL, first.position))) == [{"page": 2}, {"page": 3}]
     assert [url.params.get("api_key") for url in seen] == ["old", "rotated", None]
-    assert seen[1].params["q"] == "a b"
+    assert seen[1].query == b"page=2&b=1&a=x%20y+z%2B&b=%FF%FE&flag&api_key=rotated&sig=rotated"
+    assert seen[2].query == f"page=3&{odd}".encode(), "another host keeps its own parameter of the same name"
+
+
+@pytest.mark.parametrize("host", ["api", "cdn"])
+@pytest.mark.parametrize(
+    "repeated", ["api_key=a+b/c==9", "apiKey=a%2Bb%2Fc%3D%3D9", "token=a+b/c==9", "sig=a+b/c==9"]
+)
+def test_rest_a_secret_that_comes_back_in_another_form(
+    monkeypatch: pytest.MonkeyPatch, host: str, repeated: str
+) -> None:
+    monkeypatch.setenv("KEY", "a+b/c==9")
+    monkeypatch.setenv("TENANT", "ACME-0001")
+    monkeypatch.setenv("SHORT", "2")
+    needed = "customer=ACME-0001&page_token=ACME-0001&owner=a%2Bb%2Fc%3D%3D9&next_token=2&page=2"
+    link = f"https://{host}.example.com/v1/orders?{repeated}&{needed}"
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"data": [{"id": 1}], "next_cursor": link})
+
+    params = {"api_key": {"env": "KEY"}, "tenant": {"env": "TENANT"}, "sig": {"env": "SHORT"}}
+    first = next(rest(answer, pagination="next_url", params=params).read(ALL, None))
+    assert first.position == {"page": f"https://{host}.example.com/v1/orders?{needed}", "style": "next_url"}
+
+
+def test_rest_a_secret_in_a_link_of_an_older_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KEY", "s3/cret")
+    seen: list[bytes] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.url.query)
+        return httpx2.Response(204)
+
+    options: dict[str, Any] = {"pagination": "next_url", "params": {"api_key": {"env": "KEY"}}}
+    for host in ("api", "cdn"):
+        saved = {"page": f"https://{host}.example.com/v1/orders?api_key=s3%2Fcret&page=2"}
+        list(rest(answer, **options).read(ALL, saved))
+    assert seen == [b"page=2&api_key=s3%2Fcret", b"page=2"]
+
+
+def test_rest_an_error_after_the_first_page_does_not_mean_expired() -> None:
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        first = request.url.params["cursor"] == "a"
+        return httpx2.Response(200 if first else 410, json={"data": [], "next_cursor": "b"})
+
+    with pytest.raises(SourceError) as error:
+        list(rest(answer).read(ALL, {"page": "a"}))
+    assert not isinstance(error.value, PositionExpired)
 
 
 def test_rest_a_name_may_contain_a_dot() -> None:
@@ -364,9 +415,139 @@ def test_sqlite_timestamps_of_other_programs(database: Callable[..., DatabaseSou
     assert found == list(range(40))
 
 
-def test_sqlite_text_with_another_offset_is_refused(database: Callable[..., DatabaseSource]) -> None:
+@pytest.mark.parametrize("batch_size", [1, 2])
+@pytest.mark.parametrize("form", ["SQLAlchemy", "CURRENT_TIMESTAMP", "T", "Z", "mixed"])
+@pytest.mark.parametrize("key", ["at, id", "id, at", "seen, id"])
+def test_sqlite_timestamps_inside_the_key(
+    database: Callable[..., DatabaseSource], key: str, form: str, batch_size: int
+) -> None:
+    """The key defaults to the primary key, which often starts with the time. It is compared as text as well."""
+    values = []
+    for number in range(12):
+        moment = T0 + timedelta(hours=9 * (number // 6))
+        pattern = list(FORMS.values())[number % len(FORMS)] if form == "mixed" else FORMS[form]
+        text = moment.strftime(pattern)
+        values.append(f"({number}, '{text}', '{text}')")
+    table = f"CREATE TABLE orders (id INTEGER, at TIMESTAMP, seen TIMESTAMP, PRIMARY KEY ({key}))"
+    source = database(table, f"INSERT INTO orders VALUES {', '.join(values)}", batch_size=batch_size)
+    batches = []
+    for batch in source.read(ALL, None):
+        batches.append(batch)
+        assert len(batches) <= 12, "the same rows are read again and again"
+    found = [record["id"] for record in records(batches)]
+    if form != "mixed":
+        assert found == list(range(12))
+    # Rows of one moment may come in any fixed order, here in that of the stored text.
+    assert (sorted(found[:6]), sorted(found[6:])) == (list(range(6)), list(range(6, 12)))
+    for done in range(1, len(batches)):
+        rest_of_it = records(list(source.read(ALL, batches[done - 1].position)))
+        assert [record["id"] for record in rest_of_it] == found[done * batch_size :]
+    older = {"after": [["timestamp", "2026-01-02T00:00:00"]] * 3}
+    with pytest.raises(PositionExpired, match="older version"):
+        list(source.read(ALL, older))
+    source.close()
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_sqlite_keys_are_compared_as_they_are_stored(
+    database: Callable[..., DatabaseSource], batch_size: int
+) -> None:
+    """SQLAlchemy rounds 2/3 to ten digits and 1.004 to the scale of the column, and a key may be any text."""
+    keys = [
+        "2.0/3",
+        "2.0/3",
+        "1.004",
+        "1.006",
+        "1.004",
+        "1.01",
+        "1",
+        "9007199254740993",
+        "9007199254740992",
+        "'x'",
+    ]
+    rows = ", ".join(f"({number}, {SAME}, {key}, 'noon +05:30')" for number, key in enumerate(keys))
+    table = "CREATE TABLE orders (id INTEGER, at TIMESTAMP, k NUMERIC(10,2), seen TIMESTAMP"
+    source = database(
+        f"{table}, PRIMARY KEY (k, seen, id))", f"INSERT INTO orders VALUES {rows}", batch_size=batch_size
+    )
+    batches = list(islice(source.read(ALL, None), 20))
+    found = [record["id"] for record in records(batches)]
+    assert found == [0, 1, 6, 2, 4, 3, 5, 8, 7, 9], "in the order of the stored keys, text last"
+    for done in range(1, len(batches)):
+        position = json.loads(json.dumps(batches[done - 1].position))
+        rest_of_it = records(list(islice(source.read(ALL, position), 20)))
+        assert [record["id"] for record in rest_of_it] == found[done * batch_size :]
+    source.close()
+
+
+@pytest.mark.parametrize("text", ["00:00:00+05:30", "00:00:00.123+05", "00:00:00.123+00", "noon"])
+def test_sqlite_text_with_another_offset_is_refused(database: Callable[..., DatabaseSource], text: str) -> None:
     with pytest.raises(SourceError, match="'at' holds text that is not a UTC timestamp"):
-        read_all(database(CREATE, "INSERT INTO orders VALUES (1,'2026-01-02 00:00:00+05:30')"))
+        read_all(database(CREATE, f"INSERT INTO orders VALUES (1,'2026-01-02 {text}')"))
+
+
+def test_a_cursor_that_is_the_key_is_sorted_by_once(
+    database: Callable[..., DatabaseSource], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQL Server refuses ORDER BY id, id."""
+    source, queries = database(CREATE, cursor="id", cursor_type="integer"), list[str]()
+
+    def remember(query: Any) -> list[Any]:
+        queries.append(str(query))
+        return []
+
+    monkeypatch.setattr(source, "_rows", remember)
+    list(source.read(Bounds(0, True, 9), None))
+    assert queries[-1].split("ORDER BY ")[1].split("\n")[0].strip() == "orders.id"
+    source.close()
+
+
+@pytest.mark.parametrize("batch_size", [1, 3, 10])
+def test_a_sqlite_numeric_cursor_outside_the_key(database: Callable[..., DatabaseSource], batch_size: int) -> None:
+    rows = ", ".join(f"('{name}', {2**53 + n // 2})" for n, name in enumerate("fedcba"))
+    options: dict[str, Any] = {"table": "big", "cursor": "n", "cursor_type": "integer", "batch_size": batch_size}
+    options |= {"columns": ("id", "n")}
+    source = database(
+        "CREATE TABLE big (id TEXT PRIMARY KEY, n NUMERIC)", f"INSERT INTO big VALUES {rows}", **options
+    )
+    batches = list(islice(source.read(Bounds(0, True, 2**53 + 9), None), 10))
+    assert [record["id"] for record in records(batches)] == list("efcdab")
+    rest_of_it = records(list(islice(source.read(Bounds(0, True, 2**53 + 9), batches[0].position), 10)))
+    assert [record["id"] for record in rest_of_it] == list("efcdab")[batch_size:]
+    source.close()
+
+
+@pytest.mark.parametrize("form", ["SQLAlchemy", "CURRENT_TIMESTAMP", "T"])
+def test_sqlite_can_use_an_index_if_all_timestamps_have_one_form(
+    database: Callable[..., DatabaseSource], monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    source = database(CREATE, f"INSERT INTO orders VALUES (1, '{T0.strftime(FORMS[form])}')")
+    queries, run = list[str](), source._rows
+
+    def remember(query: Any) -> Any:
+        queries.append(str(query))
+        return run(query)
+
+    monkeypatch.setattr(source, "_rows", remember)
+    assert len(records(list(source.read(ALL, None)))) == 1
+    assert "WHERE orders.at <= " in queries[-1]
+    source.close()
+
+
+@pytest.mark.parametrize("batch_size", [1, 3, 10])
+def test_large_integers_in_a_sqlite_numeric_cursor(
+    database: Callable[..., DatabaseSource], batch_size: int
+) -> None:
+    table = "CREATE TABLE big (id NUMERIC PRIMARY KEY)"
+    rows = f"INSERT INTO big VALUES {', '.join(f'({2**53 + n})' for n in range(6))}"
+    options: dict[str, Any] = {"table": "big", "cursor": "id", "cursor_type": "integer", "batch_size": batch_size}
+    source = database(table, rows, **options)
+    bounds = source.plan(Bounds(2**53, False), NOW)
+    assert bounds == Bounds(2**53, False, 2**53 + 5)
+    assert [int(record["id"]) for record in records(list(source.read(bounds, None)))] == [
+        2**53 + n for n in range(1, 6)
+    ]
+    source.close()
 
 
 def daily(overlap: str) -> Any:
@@ -451,7 +632,8 @@ def test_more_precise_timestamps_than_python_has(
     assert read_all(database(CREATE, f"INSERT INTO orders VALUES (1,{seven})")) == [1]
     source = database(f"INSERT INTO orders VALUES (2,{seven}), (3,{seven}), (4,{seven})")
     with pytest.raises(SourceError, match="more precise in the database"):
-        read_all(source)
+        list(islice(source.read(ALL, None), 4))  # without the check this would go on forever
+    source.close()
 
 
 def test_an_integer_cursor_over_two_runs(database: Callable[..., DatabaseSource]) -> None:
@@ -578,6 +760,13 @@ def test_a_file_that_may_still_grow_is_left_alone(tmp_path: Path, logs: list[Any
     assert bounds.upper == T0 + timedelta(minutes=1)
     assert files(tmp_path / "absent", "csv").plan(Bounds(T0, True), NOW) is None
     assert logs[-1]["event"] == "no_files_found"
+
+
+def test_a_file_newer_than_the_window_waits(tmp_path: Path) -> None:
+    put(tmp_path / "a.csv", "id\n1\n", minute=1)
+    put(tmp_path / "b.csv", "id\n2\n", minute=9)
+    window = Bounds(T0, True, T0 + timedelta(minutes=5))
+    assert records(list(files(tmp_path, "csv").read(window, None))) == [{"id": "1"}]
 
 
 def test_a_file_replaced_during_the_run_is_left_for_the_next(tmp_path: Path) -> None:

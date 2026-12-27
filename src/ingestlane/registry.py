@@ -41,7 +41,9 @@ def load_connector(kind: str) -> Connector:
         raise ConfigError(f"connector {kind!r} could not be imported: {exc}") from exc
     if not hasattr(connector, "config_model") or not hasattr(connector, "create"):
         raise ConfigError(f"connector {kind!r} must have config_model and create")
-    identity = getattr(connector.config_model, "identity", None) or ()
-    if unknown := [name for name in identity if name not in connector.config_model.model_fields]:
+    model = connector.config_model
+    identity = getattr(model, "identity", None)
+    settings = {*model.model_fields, *model.model_computed_fields}
+    if isinstance(identity, tuple) and (unknown := [name for name in identity if name not in settings]):
         raise ConfigError(f"connector {kind!r} lists {', '.join(unknown)} in identity, but has no such setting")
     return cast(Connector, connector)

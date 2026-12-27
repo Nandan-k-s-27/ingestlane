@@ -242,7 +242,9 @@ def _reaches(source: str, destination: str) -> bool:
     if _GLOB & set(source):
         sample = f"{there}/{WINDOW_FOLDER}=w/part-00000000.parquet"
         return re.match(glob_translate(here), sample) is not None
-    return f"{there}/".startswith(f"{here.rstrip('/')}/")
+    here = f"{here.rstrip('/')}/"
+    below = f"{there}/".removeprefix(here)  # names with _ or . are never read, so output there does no harm
+    return f"{there}/".startswith(here) and not any(part.startswith(("_", ".")) for part in below.split("/"))
 
 
 def _absolute(url: str) -> str | None:

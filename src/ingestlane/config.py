@@ -31,8 +31,8 @@ SHORT_WAIT = timedelta(minutes=1)
 _DECIMAL = re.compile(r"decimal(?:\((\d{1,2}),\s*(\d{1,2})\))?", re.ASCII)
 _INTEGER = re.compile(r"[+-]?\d{1,19}", re.ASCII)
 _PASTED_TOKEN = re.compile(
-    r"(?:gh[opsur]_|github_pat_|[srp]k_(?:live|test)_|whsec_|hf_|npm_|shp(?:at|ca|pa|ss)_|dop_v1_)[A-Za-z0-9_]{16,}"
-    r"|A[KS]IA[A-Z0-9]{16}",
+    r"(?:gh[opsur]_|[srp]k_(?:live|test)_|whsec_|hf_|npm_|shp(?:at|ca|pa|ss)_|dop_v1_)[A-Za-z0-9]{16,}"
+    r"|github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{16,}|A[KS]IA[A-Z0-9]{16}",
     re.ASCII,
 )
 """Tokens that are also legal variable names. An error message would repeat the name, and so the token."""

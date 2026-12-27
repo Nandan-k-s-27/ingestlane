@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self
+from urllib.parse import quote, unquote, unquote_plus
 
 import httpx2
 import structlog
@@ -211,24 +212,47 @@ class RestSource:
     def _pages_are_links(self) -> bool:
         return self._config.pagination in ("next_url", "link_header")
 
+    def _is_own(self, page: str) -> bool:
+        return origin(httpx2.URL(page)) == origin(self._url)
+
     def _without_secrets(self, page: str | None) -> str | None:
-        """Many APIs repeat the query in the link to the next page, and that link is saved in the checkpoint."""
+        """Many APIs repeat the query in the link to the next page, and that link is saved in the checkpoint.
+
+        The text is only cut. Reading and writing the query again would change other parameters, and with them a
+        page cursor or a signature. On another host a parameter of the same name may be its own, so there only
+        our value counts. An API may also repeat our key under another name, such as `token`. Both names must then
+        look like a secret, because {env: ...} may also hold a tenant or a date that the next page needs.
+        """
         if page is None or not self._secret or not self._pages_are_links:
             return page
-        link = httpx2.URL(page)
-        for name in self._secret:
-            if name in link.params:
-                link = link.copy_remove_param(name)
-        return str(link)
+        secrets, own = {name.casefold(): self._params[name] for name in self._secret}, self._is_own(page)
+
+        keys = [value for name, value in secrets.items() if _SECRET_NAME.search(name) and len(value) >= 8]
+
+        def is_secret(part: str) -> bool:
+            name, _, value = part.partition("=")
+            found = {unquote(value), unquote_plus(value)}  # some APIs leave a + as it is
+            name = unquote_plus(name).casefold()
+            if name in secrets and (own or secrets[name] in found):
+                return True
+            return _SECRET_NAME.search(name) is not None and any(key in found for key in keys)
+
+        address, _, query = page.partition("#")[0].partition("?")
+        kept = "&".join(part for part in query.split("&") if not is_secret(part))
+        return f"{address}?{kept}" if kept else address
+
+    def _with_secrets(self, page: str) -> str:
+        """Another host must not get them."""
+        if not self._secret or not self._is_own(page):
+            return page
+        added = "&".join(f"{quote(name, safe='')}={quote(self._params[name], safe='')}" for name in self._secret)
+        return f"{page}{'&' if '?' in page else '?'}{added}"
 
     def _fetch(self, bounds: Bounds, page: str | None) -> httpx2.Response:
         config = self._config
         if page is not None and self._pages_are_links:
-            link = httpx2.URL(page)
-            if origin(link) == origin(self._url):  # another host must not get the secret
-                for name in self._secret:
-                    link = link.copy_set_param(name, self._params[name])
-            return self._client.get(link)
+            clean = self._without_secrets(page) or page  # an older version may have saved it with the secret
+            return self._client.get(httpx2.URL(self._with_secrets(clean)))
         params = dict(self._params)
         if config.since_param:
             params[config.since_param] = _bound(bounds.lower)

@@ -66,9 +66,9 @@ checkpoint. Other parameters in such a link are saved.
 
 | Cursor column | What to know |
 |---|---|
-| Date without a time | Without an overlap, the rows of today (UTC) are read tomorrow. A date cannot tell a row added in the evening from one read in the morning. If your days end after midnight UTC, or rows get an older date, set an overlap |
+| Date without a time | Without an overlap, the rows of today (UTC) are read tomorrow. A date cannot tell a row added in the evening from one read in the morning. If your days end after midnight UTC, or rows get an older date, set an overlap one day longer than rows can be late: `P2D` for one day |
 | Integer | A row that is committed late with a lower number is missed. Prefer a timestamp and an overlap if several writers insert at the same time |
-| Text in SQLite | `2026-01-01 00:00:00`, with `T`, fractions, `Z` or `+00:00`, or only the date. Other offsets are refused |
+| Text in SQLite | `2026-01-01 00:00:00`, with `T`, fractions, `Z` or `+00:00`, or only the date. Other offsets are refused. This is only for the cursor; a key may hold any text |
 
 `key` defaults to the primary key. Add an index on the cursor followed by the key. For Postgres install
 `ingestlane[postgres]`; other databases need their own driver.

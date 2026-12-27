@@ -116,6 +116,7 @@ def test_database_columns_have_no_path() -> None:
         ("./data/*/*.parquet", "data", True),
         ("./data/**", "data/out", True),
         ("data", "data_out", False),
+        ("./data", "data/_out", False),
         ("*.csv", "landing", False),
         ("s3://raw/orders", "orders", False),
     ],
@@ -153,7 +154,12 @@ def test_secret_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = SecretRef(env="SOME_TOKEN").resolve()
     assert secret.get_secret_value() == "abc"
     assert "abc" not in repr(secret)
-    for name in ("npm_token", "ghp_token", "SK_LIVE_KEY", "github_pat_name"):
+    for name in (
+        "npm_config_registry_token",
+        "hf_inference_api_token",
+        "ghp_token",
+        "github_pat_for_reading_issues",
+    ):
         assert SecretRef(env=name).env == name
     monkeypatch.setenv("SOME_TOKEN", " ")
     with pytest.raises(ConfigError, match="SOME_TOKEN is not set or empty"):
@@ -296,6 +302,13 @@ def test_a_connector_that_names_no_identity_gets_all_settings(monkeypatch: pytes
     assert len(prints(Speed)) == 1
     with pytest.raises(ConfigError, match="lists acount in identity"):
         prints(Typo)
+
+    class Dynamic(Forgetful):
+        @property
+        def identity(self) -> tuple[str, ...]:  # type: ignore[override]
+            return ("account",)
+
+    assert len(prints(Dynamic)) == 2
 
 
 def test_registry_rejects_a_broken_or_ambiguous_plugin(monkeypatch: pytest.MonkeyPatch) -> None:

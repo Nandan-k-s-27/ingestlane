@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -101,15 +101,30 @@ def test_a_failed_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.Monke
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
 
 
+def test_a_failed_replacement_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    destination = ObjectStorageDestination(str(tmp_path), COLUMNS)
+    destination.write(batch(0, 1))
+
+    def full(_: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(DestinationError):
+        destination.write(batch(0, 2))
+    assert [row["id"] for row in read_rows(tmp_path)] == [1]
+
+
 def test_manifest(tmp_path: Path) -> None:
     destination = ObjectStorageDestination(str(tmp_path), COLUMNS)
     destination.write(batch(0, 1, 2))
-    destination.commit(WindowState(WINDOW, 1, rows=2))
+    later = T0 + timedelta(days=1)
+    destination.commit(WindowState(replace(WINDOW, bounds=Bounds(T0, True, later)), 1, rows=2))
     destination.commit(WindowState(replace(WINDOW, id="empty"), 1))
     manifests = list((tmp_path / "_manifests").iterdir())
     assert [path.name for path in manifests] == ["w1.json"]
     body = json.loads(manifests[0].read_text())
     assert (body["rows"], body["files"]) == (2, ["ingest_window=w1/part-00000000.parquet"])
+    assert (body["lower"], body["lower_inclusive"], body["upper"]) == (T0.isoformat(), True, later.isoformat())
 
 
 def test_a_window_that_starts_again_has_no_manifest(root: str) -> None:

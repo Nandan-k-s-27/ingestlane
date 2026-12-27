@@ -46,6 +46,7 @@ not to be unique at the boundary. The database itself compares the two keys, bec
 
 A window also remembers what its files look like: the columns and the destination. If one of them changes while a
 window is unfinished, the window starts again with the same bounds. The source must still hold its records.
+If the crash came after the last file and the destination has changed since, both folders hold that window completely.
 
 ## The watermark
 
@@ -88,7 +89,8 @@ Files of an unfinished window can be replaced after a crash. A reader that must 
 - A database column without a time zone is read **as UTC**. If yours holds local time, convert it in a view.
 - If more than half of a batch of 20 or more is invalid, the run stops and the checkpoint stays. That is usually a
   changed schema, and moving on would throw the data away politely. The same limit applies to the window up to there,
-  so small batches do not hide it. Change it with `rejects.max_fraction`.
+  so small batches do not hide it. If only that total is too high, the next run reads the window from its start.
+  Change the limit with `rejects.max_fraction`.
 - Rejected records move the watermark too. They wait in `_rejects/`, not in the source.
 
 ## Locks
@@ -106,7 +108,8 @@ the four methods of `CheckpointStore` on top of a database you already have.
 - The token and secret parameters go only to the scheme, host and port of `base_url`. A "next page" on another host is
   read without them. It is followed, because some APIs keep their pages on a storage service.
 - Secret parameters are removed from a "next page" link before it is saved in the checkpoint.
-- httpx2 logs the address of each request. The query is cut from the requests of this library.
+- httpx2 logs the address of each request. The query is cut from the requests of this library. At DEBUG level its lower
+  layer also logs the headers of each answer, so keep that level off if an API repeats secrets there.
 - Redirects are not followed.
 - Error messages leave out query strings, SQL parameters and record values. They do pass on the first line of what a
   database or a storage service answers, and that text is not under our control. The rejects file does contain the

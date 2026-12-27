@@ -62,5 +62,5 @@ class JsonFeedSource:
                 if published.tzinfo is None:
                     raise ValueError(f"{item['date_published']!r} has no time zone")
                 yield published.astimezone(UTC).isoformat(timespec="microseconds"), str(item["id"]), item
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
             raise SourceError(f"{self._config.file} is not a JSON Feed: {type(exc).__name__}: {exc}") from exc

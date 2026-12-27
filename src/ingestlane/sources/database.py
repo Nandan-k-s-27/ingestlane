@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError, NoSuchModuleError, NoSuchTableError, SQLA
 
 from ingestlane.codec import decode, encode
 from ingestlane.config import Pipeline, SecretRef, SourceConfig
-from ingestlane.errors import ConfigError, SourceError
+from ingestlane.errors import ConfigError, PositionExpired, SourceError
 from ingestlane.http.client import RetryPolicy
 from ingestlane.model import Batch, Bounds, CursorValue, Position
 from ingestlane.validation import Invalid, to_integer, to_timestamp
@@ -26,10 +26,9 @@ from ingestlane.validation import Invalid, to_integer, to_timestamp
 log = structlog.get_logger("ingestlane")
 
 _ONE_MICROSECOND = timedelta(microseconds=1)
-_PLAIN_FORMS = frozenset({(26, " "), (26, "T"), (19, " "), (19, "T")})
-"""Length and separator of the SQLite timestamps that sort correctly as they are, if a table has only one form."""
 _DAY = "[0-9]" * 4 + "-" + "[0-9]" * 2 + "-" + "[0-9]" * 2
-_CLOCK = ":".join(["[0-9]" * 2] * 3) + "." + "[0-9]" * 6
+_CLOCK = ":".join(["[0-9]" * 2] * 3)
+_FRACTION = "." + "[0-9]" * 6
 
 
 class DatabaseConfig(SourceConfig):
@@ -120,12 +119,21 @@ class DatabaseSource:
         if cursor_type == "integer" and isinstance(kind, sa.String):
             raise ConfigError(f"cursor column {cursor!r} is {kind} in the database; as text, 10 sorts before 9")
         self._convert: Callable[[object], CursorValue] = to_timestamp if cursor_type == "timestamp" else to_integer
-        self._ordered: Any = self._cursor
+        self._stored: dict[str, Any] = {}
+        """SQLite columns to page by exactly as they are stored. A key only needs some fixed order, and the value
+        that SQLAlchemy makes of a timestamp or a NUMERIC is not always the one that SQLite compares."""
+        if self._engine.dialect.name == "sqlite":
+            exact = [name for name in self._key if isinstance(table.c[name].type, sa.DateTime | sa.Numeric)]
+            exact += [cursor] if isinstance(kind, sa.Numeric) else []
+            self._stored = {name: sa.type_coerce(table.c[name], sa.types.NullType()) for name in exact}
+        self._ordered: Any = (
+            self._stored[cursor] if isinstance(kind, sa.Numeric) and self._stored else self._cursor
+        )
 
     def plan(self, bounds: Bounds, now: datetime) -> Bounds | None:
         self._check_nulls()
         self._choose_order_expression()
-        newest = sa.func.max(self._ordered, type_=self._cursor.type)
+        newest = sa.func.max(self._ordered, type_=self._selected(self._cursor).type)
         query = sa.select(newest).where(self._from(bounds))
         if isinstance(bounds.lower, datetime):
             # One bad row dated 2099 would otherwise move the cursor past everything that follows.
@@ -154,16 +162,27 @@ class DatabaseSource:
         self._choose_order_expression()
         if bounds.upper is None:
             raise SourceError("a database window needs an upper bound")
-        order = [self._ordered, *(self._table.c[name] for name in self._key)]
-        names = tuple(dict.fromkeys((*self._columns, self._cursor.name, *self._key)))
+        order = [self._ordered, *(self._stored.get(name, self._table.c[name]) for name in self._key)]
+        # A column may be selected twice: converted for the record, and as stored for paging.
+        exact_cursor = self._cursor.name in self._stored and self._ordered is self._stored[self._cursor.name]
+        paging = [(self._cursor.name, exact_cursor), *((name, name in self._stored) for name in self._key)]
+        parts = list(dict.fromkeys([*((name, False) for name in self._columns), *paging]))
         base = (
-            sa.select(*(self._selected(self._table.c[name]) for name in names))
+            sa.select(
+                *(self._stored[n].label(None) if raw else self._selected(self._table.c[n]) for n, raw in parts)
+            )
             .where(self._ordered <= self._bind(bounds.upper))
-            .order_by(*order)
+            .order_by(
+                *dict.fromkeys(order)
+            )  # the cursor may be in the key; SQL Server refuses to sort by it twice
         )
-        at = [names.index(name) for name in (self._cursor.name, *self._key)]
+        at = [parts.index(part) for part in paging]
         width = len(self._columns)
         last = None if position is None else tuple(decode(part) for part in position["after"])
+        if last is not None and any(
+            raw and isinstance(value, datetime | Decimal) for (_, raw), value in zip(paging, last, strict=True)
+        ):
+            raise PositionExpired("an older version saved a converted key, which may not match the stored one")
         tied = True  # after a restart nobody knows whether the next row shares the cursor value
         while True:
             rows = self._page(base, order, bounds, last, tied)
@@ -226,7 +245,8 @@ class DatabaseSource:
 
     def _selected(self, column: sa.Column[Any]) -> sa.ColumnElement[Any]:
         if self._engine.dialect.name == "sqlite" and isinstance(column.type, sa.Numeric):
-            return sa.type_coerce(column, _SqliteNumeric(column.type)).label(column.name)
+            places = 10 if column.type.scale is None else column.type.scale  # what SQLAlchemy uses
+            return sa.type_coerce(column, _SqliteNumeric(places)).label(column.name)
         return column
 
     def _check_nulls(self) -> None:
@@ -249,20 +269,21 @@ class DatabaseSource:
         table has one form that sorts correctly, compare in that form, so that an index helps. Otherwise bring
         every value into the long form.
         """
-        if self._engine.dialect.name != "sqlite" or not isinstance(self._cursor.type, sa.DateTime):
+        column = self._cursor
+        if self._engine.dialect.name != "sqlite" or not isinstance(column.type, sa.DateTime):
             return
-        text, func = sa.type_coerce(self._cursor, sa.String), sa.func
-        form: sa.Select[Any] = sa.select(func.length(text), func.substr(text, 11, 1))
-        form = form.where(self._cursor.is_not(None))
-        forms = [tuple(row) for row in self._rows(form.distinct().limit(2))]
-        if not forms or forms == [(26, " ")]:
-            self._ordered = self._cursor
-            return
-        if len(forms) == 1 and forms[0] in _PLAIN_FORMS:
-            length, separator = forms[0]
-            storage = f"%(year)04d-%(month)02d-%(day)02d{separator}%(hour)02d:%(minute)02d:%(second)02d"
-            storage += ".%(microsecond)06d" if length == 26 else ""
-            self._ordered = sa.type_coerce(self._cursor, sqlite.DATETIME(storage_format=storage))  # type: ignore[no-untyped-call]
+        text, func = sa.type_coerce(column, sa.String), sa.func
+        short = f"{_DAY}[ T]{_CLOCK}"
+        plain = text.op("GLOB")(sa.case((func.length(text) == 19, short), else_=short + _FRACTION))
+        form: Any = sa.select(func.length(text), func.substr(text, 11, 1), plain)
+        forms = [tuple(row) for row in self._rows(form.where(column.is_not(None)).distinct().limit(2))]
+        if not forms or (len(forms) == 1 and forms[0][2]):
+            length, separator, _ = forms[0] if forms else (26, " ", True)
+            self._ordered = column
+            if (length, separator) != (26, " "):
+                storage = f"%(year)04d-%(month)02d-%(day)02d{separator}%(hour)02d:%(minute)02d:%(second)02d"
+                storage += ".%(microsecond)06d" if length == 26 else ""
+                self._ordered = sa.type_coerce(column, sqlite.DATETIME(storage_format=storage))  # type: ignore[no-untyped-call]
             return
         clean = func.replace(func.replace(func.replace(text, "T", " "), "Z", ""), "+00:00", "")
         padded = sa.case(
@@ -270,13 +291,13 @@ class DatabaseSource:
             (func.length(clean) == 19, clean.concat(".000000")),
             else_=func.substr(clean.concat("000000"), 1, 26),
         )
-        strange = sa.and_(self._cursor.is_not(None), sa.not_(padded.op("GLOB")(f"{_DAY} {_CLOCK}")))
+        strange = sa.and_(column.is_not(None), sa.not_(padded.op("GLOB")(f"{_DAY} {_CLOCK}{_FRACTION}")))
         if self._rows(sa.select(sa.literal(1)).where(strange).limit(1)):
             raise SourceError(
-                f"reading {self._config.table!r} failed: {self._cursor.name!r} holds text that is not a UTC "
+                f"reading {self._config.table!r} failed: {column.name!r} holds text that is not a UTC "
                 "timestamp such as 2026-01-01 00:00:00, so rows cannot be ordered"
             )
-        self._ordered = sa.type_coerce(padded, self._cursor.type)
+        self._ordered = sa.type_coerce(padded, column.type)
 
     def _from(self, bounds: Bounds) -> sa.ColumnElement[bool]:
         lower = self._bind(bounds.lower)
@@ -320,24 +341,28 @@ class DatabaseSource:
         raise AssertionError("unreachable: attempts is at least 1")
 
 
-class _SqliteNumeric(sa.types.TypeDecorator[Any]):
-    """SQLite returns an int or a float. SQLAlchemy makes both a float, which changes integers above 2**53."""
+class _SqliteNumeric(sa.types.UserDefinedType[Any]):
+    """SQLite keeps an integer or a float. SQLAlchemy makes both a float, which changes integers above 2**53.
 
-    impl = sa.Numeric
+    Only for reading: comparisons use the value as it is stored.
+    """
+
     cache_ok = True
 
-    def __init__(self, original: sa.Numeric[Any]) -> None:
-        super().__init__(asdecimal=False)
-        self.places = 10 if original.scale is None else original.scale  # what SQLAlchemy uses
+    def __init__(self, places: int) -> None:
+        self.places = places
 
-    def process_result_value(self, value: Any, dialect: sa.Dialect) -> Any:  # noqa: ARG002 - the base class names it
-        match value:
-            case int():
-                return Decimal(f"{value}.{'0' * self.places}")
-            case float():
-                return Decimal(f"{value:.{self.places}f}")
-            case _:
-                return value
+    def result_processor(self, dialect: sa.Dialect, coltype: object) -> Callable[[Any], Any]:  # noqa: ARG002
+        def process(value: Any) -> Any:
+            match value:
+                case int():
+                    return Decimal(f"{value}.{'0' * self.places}")
+                case float():
+                    return Decimal(f"{value:.{self.places}f}")
+                case _:
+                    return value
+
+        return process
 
 
 def _connect(dsn: SecretRef) -> sa.Engine:
