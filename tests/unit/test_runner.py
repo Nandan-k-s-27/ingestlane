@@ -303,7 +303,7 @@ def test_a_bad_batch_alone_does_not_throw_away_the_good_ones(tmp_path: Path) -> 
     records = [order(n, n, amount="?" if n == 3 or n >= 200 else 1) for n in range(250)]
     lab, starts = Lab(tmp_path, []), list[int]()
 
-    def read(_: Bounds, position: Position | None) -> Iterator[Batch]:
+    def read(bounds: Bounds, position: Position | None) -> Iterator[Batch]:
         starts.append(position["at"] if position else 0)
         for at in range(starts[-1], len(records), 50):
             yield Batch(records[at : at + 50], {"at": at + 50})
