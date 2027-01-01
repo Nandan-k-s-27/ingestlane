@@ -48,7 +48,7 @@ object_storage = "ingestlane.sources.object_storage:ObjectStorageSource"
 
 [dependency-groups]
 dev = [
-  "hypothesis==6.177.3",
+  "hypothesis==6.179.0",
   "mypy==2.5.0",
   "psycopg[binary]>=3.3.11,<4",
   "pytest==9.2.0",
